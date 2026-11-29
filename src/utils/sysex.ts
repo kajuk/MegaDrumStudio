@@ -623,7 +623,9 @@ export function applyIncomingSysexPacket(
     let i = 4;
     const endIdx = packet.length - 1;
     next.global.lcdContrast = 100 - sysex2byte(packet[i++], packet[i++]);
-    next.global.maxInputs = Math.max(18, Math.min(56, sysex2byte(packet[i++], packet[i++])));
+    const rawInputs = sysex2byte(packet[i++], packet[i++]);
+    const evenInputs = rawInputs - (rawInputs % 2);
+    next.global.maxInputs = Math.max(18, Math.min(56, evenInputs));
     if (i + 3 < endIdx) {
       const flags = sysex2short(packet[i++], packet[i++], packet[i++], packet[i++]);
       next.global.customPadNames = (flags & (1 << 1)) !== 0;

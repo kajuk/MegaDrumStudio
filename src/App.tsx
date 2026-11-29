@@ -53,6 +53,7 @@ import {
 import {
   createEmptySyncSnapshot,
   getTotalModifiedCount,
+  pruneSnapshotToHardware,
   updateSnapshotFromDecodedSysex,
 } from './utils/syncStatus';
 import { playDrumSound } from './utils/drumAudio';
@@ -77,6 +78,7 @@ import {
   buildSaveConfigNameSysex,
   buildSaveCustomNameSysex,
   buildSaveSlotSysex,
+  calculateMaxEEPROMSlots,
   encode3rdSysex,
   encodeCurveSysex,
   encodeGlobalMiscSysex,
@@ -143,9 +145,14 @@ function normalizeConfig(c: MegaDrumConfig): MegaDrumConfig {
   };
 }
 
-function buildTasksForLiveBlocks(keys: string[], cfg: MegaDrumConfig): SysexTaskItem[] {
+function buildTasksForLiveBlocks(
+  keys: string[],
+  cfg: MegaDrumConfig,
+  overrideMcuTypeId?: number | null
+): SysexTaskItem[] {
   const uniqueKeys = Array.from(new Set(keys));
   const ch = cfg.chainId;
+  const effectiveMcu = overrideMcuTypeId ?? cfg.mcuTypeId;
   const tasks: SysexTaskItem[] = [];
 
   for (const key of uniqueKeys) {
@@ -201,7 +208,7 @@ function buildTasksForLiveBlocks(keys: string[], cfg: MegaDrumConfig): SysexTask
       }
     } else if (key.startsWith('pos:')) {
       const idx = Number(key.slice(4));
-      const posId = getSysexPosIdForInput(idx, cfg.mcuTypeId);
+      const posId = getSysexPosIdForInput(idx, effectiveMcu);
       if (posId !== null && cfg.positionals[idx]) {
         tasks.push({
           kind: 'send',
@@ -481,6 +488,12 @@ export default function App() {
     }
   }, [showDockedMonitor]);
 
+  // Keep selectedPairIndex within valid range whenever active inputs count changes
+  useEffect(() => {
+    const maxPairIdx = Math.max(0, Math.floor(config.global.maxInputs / 2) - 1);
+    setSelectedPairIndex((prev) => (prev > maxPairIdx ? maxPairIdx : prev));
+  }, [config.global.maxInputs]);
+
   const selectInputByPadId = useCallback((padId: number, source: 'cc' | 'sysex' | 'note') => {
     const maxPadId = Math.min(55, Math.max(1, configRef.current.global.maxInputs - 1));
     const clampedPadId = Math.max(1, Math.min(maxPadId, padId));
@@ -529,10 +542,17 @@ export default function App() {
           res.updated.legacyPedalFormat = 'legacy_79b';
         }
         if (!liveSendInFlightRef.current) {
+          configRef.current = res.updated;
           skipHistoryRef.current = true;
           setConfig(res.updated);
         }
-        setModuleSnapshot((prevSnap) => updateSnapshotFromDecodedSysex(prevSnap, res, packet));
+        setModuleSnapshot((prevSnap) => {
+          const updatedSnap = updateSnapshotFromDecodedSysex(prevSnap, res, packet);
+          if (res.cmd === MD_SYSEX_CMD.GLOBAL_MISC || res.cmd === MD_SYSEX_CMD.MCU_TYPE) {
+            return pruneSnapshotToHardware(updatedSnap, res.updated, res.updated.mcuTypeId);
+          }
+          return updatedSnap;
+        });
         if (!inBatchRef.current) {
           showNotice(res.description);
         }
@@ -868,6 +888,7 @@ export default function App() {
               updatedCfg = decoded.updated;
             }
           }
+          configRef.current = updatedCfg;
           skipHistoryRef.current = true;
           setConfig(updatedCfg);
           const latestMidi = midiRef.current;
@@ -1092,16 +1113,17 @@ export default function App() {
     async (padIds: number[]) => {
       if (padIds.length === 0) return;
       const cfg = configRef.current;
+      const effectiveMcu = detectedHardware.mcuTypeId ?? cfg.mcuTypeId;
       const keys: string[] = [];
       for (const padId of padIds) {
         const idx = padId - 1;
         if (idx < 0 || idx >= cfg.pads.length) continue;
         keys.push(`pad:${idx}`);
-        if (getSysexPosIdForInput(idx, cfg.mcuTypeId) !== null) {
+        if (getSysexPosIdForInput(idx, effectiveMcu) !== null) {
           keys.push(`pos:${idx}`);
         }
       }
-      const tasks = buildTasksForLiveBlocks(keys, cfg);
+      const tasks = buildTasksForLiveBlocks(keys, cfg, effectiveMcu);
       if (tasks.length === 0) return;
       await executeQueue(
         tasks,
@@ -1109,12 +1131,14 @@ export default function App() {
           `Sent & verified ${padIds.length} selected input${padIds.length === 1 ? '' : 's'} (${r.completed} blocks)`
       );
     },
-    [executeQueue]
+    [detectedHardware.mcuTypeId, executeQueue]
   );
 
   const handleSendModifiedBlocks = useCallback(
     async (liveBlocks: string[]) => {
-      const tasks = buildTasksForLiveBlocks(liveBlocks, configRef.current);
+      const cfg = configRef.current;
+      const effectiveMcu = detectedHardware.mcuTypeId ?? cfg.mcuTypeId;
+      const tasks = buildTasksForLiveBlocks(liveBlocks, cfg, effectiveMcu);
       if (tasks.length === 0) {
         showNotice('No modified SysEx blocks to send');
         return;
@@ -1125,7 +1149,7 @@ export default function App() {
           `Sent & verified ${r.completed} modified block${r.completed === 1 ? '' : 's'} on MegaDrum`
       );
     },
-    [executeQueue, showNotice]
+    [detectedHardware.mcuTypeId, executeQueue, showNotice]
   );
 
   const handleJumpToDiffSection = useCallback((section: DiffSectionGroup) => {
@@ -1681,9 +1705,12 @@ export default function App() {
   // =========================================================================
 
   const handleGetAllFromModule = useCallback(async () => {
-    const cfg = configRef.current;
-    const ch = cfg.chainId;
-    const tasks: SysexTaskItem[] = [
+    const ch = configRef.current.chainId;
+    setAutoSyncPromptOpen(false);
+
+    // Phase 1: Discover real MegaDrum hardware capabilities & global settings FIRST
+    // (Firmware version, MCU type, active maxInputs, custom pad/config names flags, EEPROM slots)
+    const phase1Tasks: SysexTaskItem[] = [
       {
         kind: 'request',
         packet: buildRequestVersionSysex(ch),
@@ -1704,6 +1731,77 @@ export default function App() {
       },
       {
         kind: 'request',
+        packet: buildRequestConfigCountSysex(ch),
+        expectedCmd: MD_SYSEX_CMD.CONFIG_COUNT,
+        label: 'EEPROM Config Count',
+      },
+      {
+        kind: 'request',
+        packet: buildRequestConfigCurrentSysex(ch),
+        expectedCmd: MD_SYSEX_CMD.CONFIG_CURRENT,
+        label: 'Active EEPROM Slot',
+      },
+    ];
+
+    inBatchRef.current = true;
+    const phase1Res = await midi.runSysexQueue(phase1Tasks, {
+      abortOnFirstTimeout: true,
+      keepWorkingOnComplete: true,
+    });
+    inBatchRef.current = false;
+
+    if (!phase1Res.ok) {
+      const errMsg =
+        phase1Res.reason === 'midi_not_open'
+          ? 'MIDI ports are NOT open. Click Connect MIDI and select your MegaDrum In/Out ports.'
+          : phase1Res.reason === 'timeout'
+          ? `No SysEx response from MegaDrum for "${phase1Res.failedLabel || 'Global Misc'}". Check USB cable, MIDI In/Out ports, and Chain ID.`
+          : `SysEx operation stopped (${phase1Res.completed}/${phase1Res.total} completed).`;
+      showNotice(errMsg, true);
+      return;
+    }
+
+    // Apply Phase 1 responses synchronously so Phase 2 uses MegaDrum's true hardware limits
+    let discoveredCfg = configRef.current;
+    for (const pkt of phase1Res.responses) {
+      const decoded = applyIncomingSysexPacket(pkt, discoveredCfg);
+      if (decoded) {
+        discoveredCfg = decoded.updated;
+      }
+    }
+
+    const effectiveMaxInputs = Math.max(
+      18,
+      Math.min(56, discoveredCfg.global.maxInputs - (discoveredCfg.global.maxInputs % 2))
+    );
+    discoveredCfg = {
+      ...discoveredCfg,
+      global: {
+        ...discoveredCfg.global,
+        maxInputs: effectiveMaxInputs,
+      },
+    };
+    const effectiveMcu = discoveredCfg.mcuTypeId;
+    const customPadNamesEnabled = discoveredCfg.global.customPadNames;
+    const customConfigNamesEnabled = discoveredCfg.global.customConfigNames;
+
+    configRef.current = discoveredCfg;
+    skipHistoryRef.current = true;
+    setConfig(discoveredCfg);
+    setDetectedHardware((prev) => ({
+      version: discoveredCfg.version || prev.version,
+      mcuTypeId: effectiveMcu > 0 ? effectiveMcu : prev.mcuTypeId,
+    }));
+    setModuleSnapshot((prevSnap) =>
+      pruneSnapshotToHardware(prevSnap, discoveredCfg, effectiveMcu)
+    );
+    const maxPairIdx = Math.max(0, Math.floor(effectiveMaxInputs / 2) - 1);
+    setSelectedPairIndex((prev) => (prev > maxPairIdx ? maxPairIdx : prev));
+
+    // Phase 2: Fetch ONLY blocks that actually exist on this MegaDrum configuration
+    const phase2Tasks: SysexTaskItem[] = [
+      {
+        kind: 'request',
         packet: buildRequestMiscSysex(ch),
         expectedCmd: MD_SYSEX_CMD.MISC,
         label: 'Misc',
@@ -1716,18 +1814,18 @@ export default function App() {
       },
     ];
 
-    const count = Math.min(cfg.pads.length, Math.max(17, cfg.global.maxInputs - 1));
-    for (let i = 0; i < count; i++) {
-      tasks.push({
+    const padCount = Math.min(discoveredCfg.pads.length, Math.max(17, effectiveMaxInputs - 1));
+    for (let i = 0; i < padCount; i++) {
+      phase2Tasks.push({
         kind: 'request',
         packet: buildRequestPadSysex(i, ch),
         expectedCmd: MD_SYSEX_CMD.PAD,
         expectedId: i + 1,
         label: `Input ${i + 1}`,
       });
-      const posId = getSysexPosIdForInput(i, cfg.mcuTypeId);
+      const posId = getSysexPosIdForInput(i, effectiveMcu);
       if (posId !== null) {
-        tasks.push({
+        phase2Tasks.push({
           kind: 'request',
           packet: buildRequestPosSysex(posId, ch),
           expectedCmd: MD_SYSEX_CMD.POS,
@@ -1737,7 +1835,7 @@ export default function App() {
       }
       if ((i & 1) > 0) {
         const zIdx = (i - 1) / 2;
-        tasks.push({
+        phase2Tasks.push({
           kind: 'request',
           packet: buildRequest3rdSysex(zIdx, ch),
           expectedCmd: MD_SYSEX_CMD.THIRD_ZONE,
@@ -1748,7 +1846,7 @@ export default function App() {
     }
 
     for (let c = 0; c < 16; c++) {
-      tasks.push({
+      phase2Tasks.push({
         kind: 'request',
         packet: buildRequestCurveSysex(c, ch),
         expectedCmd: MD_SYSEX_CMD.CURVE,
@@ -1757,12 +1855,10 @@ export default function App() {
       });
     }
 
-    if (cfg.global.customPadNames) {
-      const customCount = getMaxCustomPadNames(
-        detectedHardware.mcuTypeId ?? cfg.mcuTypeId
-      );
+    if (customPadNamesEnabled) {
+      const customCount = getMaxCustomPadNames(effectiveMcu);
       for (let idx = 0; idx < customCount; idx++) {
-        tasks.push({
+        phase2Tasks.push({
           kind: 'request',
           packet: buildRequestCustomNameSysex(idx, ch),
           expectedCmd: MD_SYSEX_CMD.CUSTOM_NAME,
@@ -1772,19 +1868,40 @@ export default function App() {
       }
     }
 
-    setAutoSyncPromptOpen(false);
-    const res = await executeQueue(
-      tasks,
-      (r) => `Get All complete: synced ${r.completed} blocks from MegaDrum`
-    );
-    if (res.ok) setSelectedPresetId('custom');
-  }, [detectedHardware.mcuTypeId, executeQueue]);
+    if (customConfigNamesEnabled) {
+      const slotCount =
+        discoveredCfg.global.maxConfigCount ??
+        calculateMaxEEPROMSlots(
+          effectiveMaxInputs,
+          customPadNamesEnabled,
+          customConfigNamesEnabled
+        );
+      for (let slot = 0; slot < slotCount; slot++) {
+        phase2Tasks.push({
+          kind: 'request',
+          packet: buildRequestConfigNameSysex(slot, ch),
+          expectedCmd: MD_SYSEX_CMD.CONFIG_NAME,
+          expectedId: slot,
+          label: `EEPROM Slot ${slot + 1} Name`,
+        });
+      }
+    }
+
+    const phase2Res = await executeQueue(phase2Tasks, (r) => {
+      const extras: string[] = [`${effectiveMaxInputs} inputs`];
+      if (customPadNamesEnabled) extras.push('custom pad names');
+      if (customConfigNamesEnabled) extras.push('slot names');
+      return `Get All complete: synced ${phase1Res.completed + r.completed} blocks (${extras.join(', ')})`;
+    });
+    if (phase2Res.ok) setSelectedPresetId('custom');
+  }, [executeQueue, midi, showNotice]);
 
   handleGetAllRef.current = handleGetAllFromModule;
 
   const handleSendAllToModule = useCallback(async () => {
     const cfg = configRef.current;
     const ch = cfg.chainId;
+    const effectiveMcu = detectedHardware.mcuTypeId ?? cfg.mcuTypeId;
     const tasks: SysexTaskItem[] = [
       {
         kind: 'send',
@@ -1819,7 +1936,7 @@ export default function App() {
         expectedId: i + 1,
         label: `Input ${i + 1}`,
       });
-      const posId = getSysexPosIdForInput(i, cfg.mcuTypeId);
+      const posId = getSysexPosIdForInput(i, effectiveMcu);
       if (posId !== null && cfg.positionals[i]) {
         tasks.push({
           kind: 'send',
@@ -1857,9 +1974,7 @@ export default function App() {
     }
 
     if (cfg.global.customPadNames && cfg.customNames) {
-      const customCount = getMaxCustomPadNames(
-        detectedHardware.mcuTypeId ?? cfg.mcuTypeId
-      );
+      const customCount = getMaxCustomPadNames(effectiveMcu);
       for (let idx = 0; idx < customCount; idx++) {
         const name = cfg.customNames[idx] || `Custom${idx + 1}`;
         tasks.push({
@@ -1882,7 +1997,7 @@ export default function App() {
 
     await executeQueue(
       tasks,
-      (r) => `Send All complete: verified ${r.completed} blocks on MegaDrum`
+      (r) => `Send All complete: verified ${r.completed} blocks on MegaDrum (${cfg.global.maxInputs} inputs)`
     );
   }, [detectedHardware.mcuTypeId, executeQueue]);
 
@@ -1890,6 +2005,7 @@ export default function App() {
     async (pairIdx: number) => {
       const cfg = configRef.current;
       const ch = cfg.chainId;
+      const effectiveMcu = detectedHardware.mcuTypeId ?? cfg.mcuTypeId;
       const tasks: SysexTaskItem[] = [];
       if (pairIdx === 0) {
         tasks.push({
@@ -1924,7 +2040,7 @@ export default function App() {
           expectedId: zIdx,
           label: `3rd Zone (Pair ${pairIdx})`,
         });
-        const posL = getSysexPosIdForInput(lIdx, cfg.mcuTypeId);
+        const posL = getSysexPosIdForInput(lIdx, effectiveMcu);
         if (posL !== null) {
           tasks.push({
             kind: 'request',
@@ -1943,13 +2059,14 @@ export default function App() {
             : `Synced Pair ${pairIdx} (Head, Rim, 3rd Zone) from MegaDrum`
       );
     },
-    [executeQueue]
+    [detectedHardware.mcuTypeId, executeQueue]
   );
 
   const handleSendPairSysex = useCallback(
     async (pairIdx: number) => {
       const cfg = configRef.current;
       const ch = cfg.chainId;
+      const effectiveMcu = detectedHardware.mcuTypeId ?? cfg.mcuTypeId;
       const tasks: SysexTaskItem[] = [];
       if (pairIdx === 0) {
         tasks.push({
@@ -1988,7 +2105,7 @@ export default function App() {
           expectedId: zIdx,
           label: `3rd Zone (Pair ${pairIdx})`,
         });
-        const posL = getSysexPosIdForInput(lIdx, cfg.mcuTypeId);
+        const posL = getSysexPosIdForInput(lIdx, effectiveMcu);
         if (posL !== null && cfg.positionals[lIdx]) {
           tasks.push({
             kind: 'send',
@@ -2008,7 +2125,7 @@ export default function App() {
             : `Sent & verified Pair ${pairIdx} (Head, Rim, 3rd Zone) on MegaDrum`
       );
     },
-    [executeQueue]
+    [detectedHardware.mcuTypeId, executeQueue]
   );
 
   const handleRequestPedalSysex = useCallback(async () => {

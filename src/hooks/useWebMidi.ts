@@ -1189,6 +1189,7 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
         delayMs?: number;
         verifyAfterSend?: boolean;
         abortOnFirstTimeout?: boolean;
+        keepWorkingOnComplete?: boolean;
       } = {}
     ): Promise<SysexBatchResult> => {
       const transport = transportOptionsRef.current;
@@ -1351,11 +1352,13 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
       }
 
       busyRef.current = false;
-      const doneMsg =
-        tasks.length === 1
-          ? `Sysex OK: ${tasks[0].label}`
-          : `Sysex OK: Completed ${completed}/${tasks.length} packets`;
-      setSysexStatus({ code: 'ok', message: doneMsg, completed, total: tasks.length });
+      if (!options.keepWorkingOnComplete) {
+        const doneMsg =
+          tasks.length === 1
+            ? `Sysex OK: ${tasks[0].label}`
+            : `Sysex OK: Completed ${completed}/${tasks.length} packets`;
+        setSysexStatus({ code: 'ok', message: doneMsg, completed, total: tasks.length });
+      }
 
       return { ok: true, completed, total: tasks.length, responses };
     },

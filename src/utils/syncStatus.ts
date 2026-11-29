@@ -1,6 +1,7 @@
 import {
   CurveConfig,
   FieldSyncInfo,
+  getMaxCustomPadNames,
   GlobalConfig,
   isLegacyPedalFormat,
   MegaDrumConfig,
@@ -12,7 +13,7 @@ import {
   PositionalConfig,
   ThirdZoneConfig,
 } from '../types/megadrum';
-import { DecodedSysexResult, MD_SYSEX_CMD } from './sysex';
+import { DecodedSysexResult, getSysexPosIdForInput, MD_SYSEX_CMD } from './sysex';
 
 export function createEmptySyncSnapshot(): ModuleSyncSnapshot {
   return {
@@ -29,6 +30,33 @@ export function createEmptySyncSnapshot(): ModuleSyncSnapshot {
 
 export function cloneSnapshot(snap: ModuleSyncSnapshot): ModuleSyncSnapshot {
   return JSON.parse(JSON.stringify(snap)) as ModuleSyncSnapshot;
+}
+
+export function pruneSnapshotToHardware(
+  prevSnapshot: ModuleSyncSnapshot,
+  config: MegaDrumConfig,
+  mcuTypeId: number
+): ModuleSyncSnapshot {
+  const next = cloneSnapshot(prevSnapshot);
+  const padCount = Math.min(55, Math.max(17, config.global.maxInputs - 1));
+  const thirdCount = Math.floor((padCount - 1) / 2);
+
+  for (let i = 0; i < next.pads.length; i++) {
+    if (i >= padCount) {
+      next.pads[i] = null;
+      next.positionals[i] = null;
+    } else if (getSysexPosIdForInput(i, mcuTypeId) === null) {
+      next.positionals[i] = null;
+    }
+  }
+  for (let z = thirdCount; z < next.thirdZones.length; z++) {
+    next.thirdZones[z] = null;
+  }
+  const maxCustom = config.global.customPadNames ? getMaxCustomPadNames(mcuTypeId) : 0;
+  for (let c = maxCustom; c < next.customNames.length; c++) {
+    next.customNames[c] = null;
+  }
+  return next;
 }
 
 export function updateSnapshotFromDecodedSysex(

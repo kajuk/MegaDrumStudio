@@ -1,5 +1,6 @@
 import {
   CurveConfig,
+  getMaxCustomPadNames,
   getPadDisplayName,
   GlobalConfig,
   isLegacyPedalFormat,
@@ -466,10 +467,15 @@ export function buildConfigDiffAgainstSnapshot(
     }
   }
 
-  // 6. Custom Pad Names
-  if (snapshot.customNames && config.customNames) {
+  // 6. Custom Pad Names (only when enabled on MegaDrum)
+  if (config.global.customPadNames && snapshot.customNames && config.customNames) {
     const items: DiffFieldItem[] = [];
-    for (let i = 0; i < Math.min(config.customNames.length, snapshot.customNames.length); i++) {
+    const maxCustom = Math.min(
+      getMaxCustomPadNames(config.mcuTypeId),
+      config.customNames.length,
+      snapshot.customNames.length
+    );
+    for (let i = 0; i < maxCustom; i++) {
       const snapName = snapshot.customNames[i];
       if (snapName !== null && snapName !== undefined && snapName !== config.customNames[i]) {
         items.push({
@@ -494,7 +500,7 @@ export function buildConfigDiffAgainstSnapshot(
         sectionId: 'customNames',
         sectionTitle: 'Custom EEPROM Pad Names',
         sectionKind: 'customNames',
-        liveBlocks: [],
+        liveBlocks: items.map((item) => item.liveBlock),
         items,
       });
     }
