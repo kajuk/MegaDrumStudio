@@ -9,6 +9,8 @@ import {
   FileCode2,
   FolderOpen,
   Layers,
+  LayoutGrid,
+  List,
   RotateCcw,
   Search,
   Tag,
@@ -43,6 +45,7 @@ import {
   getPairSyncSummary,
   getThirdZoneSyncSummary,
 } from '../utils/syncStatus';
+import { AllInputsView } from './AllInputsView';
 import { DockedMidiMonitor } from './DockedMidiMonitor';
 import { KitVisualizer } from './KitVisualizer';
 import { MidiNoteSelect } from './MidiNoteSelect';
@@ -102,6 +105,10 @@ interface KitPadsViewProps {
   onSavePairMdp?: (pairIndex: number) => void;
   onLoadPairMdpFile?: (file: File) => void;
   onOpenPartialConfig?: (mode: 'import' | 'export') => void;
+  onBatchUpdatePads?: (padIds: number[], patch: Partial<PadConfig>) => void;
+  onSendSelectedInputs?: (padIds: number[]) => void;
+  onRevertSelectedInputs?: (padIds: number[]) => void;
+  onDownloadTextFile?: (content: string, filename: string, notice: string) => void;
 }
 
 const ZONE_TEMPLATES: {
@@ -178,8 +185,13 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
   onSavePairMdp,
   onLoadPairMdpFile,
   onOpenPartialConfig,
+  onBatchUpdatePads,
+  onSendSelectedInputs,
+  onRevertSelectedInputs,
+  onDownloadTextFile,
 }) => {
   const { formatNote } = useNoteMap();
+  const [viewMode, setViewMode] = useState<'pair' | 'all'>('pair');
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<InputCategory>('all');
   const [showKitMap, setShowKitMap] = useState(true);
@@ -319,11 +331,68 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
   const leftCurvePoints =
     curves[leftPad.curve]?.points || MD_CURVES_LIST[leftPad.curve]?.defaultPoints || MD_CURVES_LIST[0].defaultPoints;
 
+  if (viewMode === 'all') {
+    return (
+      <AllInputsView
+        pads={pads}
+        thirdZones={thirdZones}
+        positionals={positionals}
+        curves={curves}
+        syncSnapshot={syncSnapshot}
+        maxInputs={maxInputs}
+        customNames={customNames}
+        activeHit={activeHit}
+        midiConnected={midiConnected}
+        onUpdatePad={onUpdatePad}
+        onBatchUpdatePads={(padIds, patch) => {
+          if (onBatchUpdatePads) {
+            onBatchUpdatePads(padIds, patch);
+          } else {
+            for (const pid of padIds) onUpdatePad(pid, patch);
+          }
+        }}
+        onUpdatePositional={onUpdatePositional}
+        onSendSelectedInputs={(padIds) => onSendSelectedInputs?.(padIds)}
+        onRevertSelectedInputs={(padIds) => onRevertSelectedInputs?.(padIds)}
+        onTriggerPad={onTriggerPad}
+        onJumpToPair={(pairIdx) => {
+          onSelectPair(pairIdx);
+          setViewMode('pair');
+        }}
+        onSwitchToPairEditor={() => setViewMode('pair')}
+        onDownloadCsv={(content, filename, notice) =>
+          onDownloadTextFile?.(content, filename, notice)
+        }
+      />
+    );
+  }
+
   return (
     <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
       {/* Left Sidebar: Kick + Paired Drums & Cymbals */}
       <aside className="w-full lg:w-76 border-b lg:border-b-0 lg:border-r border-[var(--md-border)] bg-[var(--md-header)] flex flex-col shrink-0 max-h-72 lg:max-h-none">
         <div className="p-3 border-b border-[var(--md-border)] space-y-2.5">
+          {/* Obvious, non-intrusive Pair Editor vs All-Inputs Overview switcher */}
+          <div className="grid grid-cols-2 gap-1 p-0.5 bg-[var(--md-toolbar)] rounded-md border border-[var(--md-border)]">
+            <button
+              type="button"
+              aria-pressed={true}
+              className="inline-flex items-center justify-center gap-1.5 py-1 text-[11px] font-semibold rounded bg-white dark:bg-[#1E2533] text-slate-900 dark:text-white shadow-xs"
+            >
+              <List className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+              Pair Editor
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('all')}
+              title="Open All-Inputs Matrix for side-by-side overview, note collision check, and bulk editing"
+              className="inline-flex items-center justify-center gap-1.5 py-1 text-[11px] font-medium rounded text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+            >
+              <LayoutGrid className="w-3 h-3" />
+              All Inputs
+            </button>
+          </div>
+
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -1760,11 +1829,43 @@ export const SliderParam: React.FC<SliderParamProps> = ({
   onChange,
 }) => {
   const state = sync?.state ?? 'in_sync';
+  const [draft, setDraft] = useState<string>(String(value));
+  const [editing, setEditing] = useState(false);
+
+  useEffect(() => {
+    if (!editing) {
+      setDraft(String(value));
+    }
+  }, [value, editing]);
+
+  const commitDraft = (raw: string) => {
+    const parsed = Number(raw);
+    if (raw.trim() !== '' && !Number.isNaN(parsed)) {
+      const clamped = Math.max(min, Math.min(max, Math.round(parsed)));
+      if (clamped !== value) onChange(clamped);
+      setDraft(String(clamped));
+    } else {
+      setDraft(String(value));
+    }
+  };
+
   return (
     <div className={`space-y-1 ${disabled ? 'opacity-45 pointer-events-none' : ''}`}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <label className={`text-xs font-medium truncate ${syncLabelClass(state)}`}>
+          <label
+            onDoubleClick={() => {
+              if (state === 'modified' && onRevert) onRevert();
+            }}
+            title={
+              state === 'modified' && onRevert && sync?.moduleValue !== undefined
+                ? `Double-click to revert to MegaDrum value (${sync.moduleValue})`
+                : undefined
+            }
+            className={`text-xs font-medium truncate select-none ${
+              state === 'modified' && onRevert ? 'cursor-pointer' : ''
+            } ${syncLabelClass(state)}`}
+          >
             {label}
           </label>
           {state === 'modified' && sync?.moduleValue !== undefined && (
@@ -1788,10 +1889,42 @@ export const SliderParam: React.FC<SliderParamProps> = ({
             type="number"
             min={min}
             max={max}
-            value={value}
-            onChange={(e) =>
-              onChange(Math.max(min, Math.min(max, Number(e.target.value) || min)))
-            }
+            value={editing ? draft : value}
+            title="Use ↑/↓ for ±1 or Shift+↑/↓ for ±5"
+            onFocus={(e) => {
+              setEditing(true);
+              setDraft(String(value));
+              e.currentTarget.select();
+            }}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setDraft(raw);
+              const parsed = Number(raw);
+              if (raw.trim() !== '' && !Number.isNaN(parsed) && parsed >= min && parsed <= max) {
+                onChange(Math.round(parsed));
+              }
+            }}
+            onBlur={() => {
+              setEditing(false);
+              commitDraft(draft);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                setEditing(false);
+                commitDraft(draft);
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                setEditing(false);
+                setDraft(String(value));
+                e.currentTarget.blur();
+              } else if (e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+                e.preventDefault();
+                const delta = e.key === 'ArrowUp' ? 5 : -5;
+                const nextVal = Math.max(min, Math.min(max, value + delta));
+                onChange(nextVal);
+                setDraft(String(nextVal));
+              }
+            }}
             className={`w-14 px-1.5 py-0.5 text-right text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0E121A] border rounded ${syncInputClass(
               state
             )}`}
@@ -1804,6 +1937,9 @@ export const SliderParam: React.FC<SliderParamProps> = ({
         min={min}
         max={max}
         value={value}
+        onDoubleClick={() => {
+          if (state === 'modified' && onRevert) onRevert();
+        }}
         onChange={(e) => onChange(Number(e.target.value))}
         className={`w-full h-1.5 bg-slate-200 dark:bg-slate-800 rounded-lg cursor-pointer ${
           state === 'modified' ? 'accent-amber-600' : ''

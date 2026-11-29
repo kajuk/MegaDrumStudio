@@ -6,11 +6,15 @@ import {
   CheckCircle2,
   Download,
   FolderOpen,
+  GitCompareArrows,
+  Keyboard,
   Layers,
   Loader2,
   Music,
   Play,
+  Redo2,
   SlidersHorizontal,
+  Undo2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -61,6 +65,12 @@ interface WorkspaceToolbarProps {
   onExportMds: () => void;
   onExportSyx: () => void;
   onOpenPartialConfig?: (mode: 'import' | 'export') => void;
+  onOpenDiffModal?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  onOpenShortcuts?: () => void;
   onTestHit: () => void;
   audioEnabled: boolean;
   onToggleAudio: () => void;
@@ -104,6 +114,12 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
   onExportMds,
   onExportSyx,
   onOpenPartialConfig,
+  onOpenDiffModal,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
+  onOpenShortcuts,
   onTestHit,
   audioEnabled,
   onToggleAudio,
@@ -355,6 +371,28 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
               {unsyncedCount > 0 ? `Send (${unsyncedCount})` : 'Send All'}
             </button>
 
+            {onOpenDiffModal && (
+              <button
+                type="button"
+                onClick={onOpenDiffModal}
+                title={
+                  unsyncedCount > 0
+                    ? `Inspect ${unsyncedCount} unsent parameter change${
+                        unsyncedCount === 1 ? '' : 's'
+                      } vs. MegaDrum, revert selectively, or send only modified blocks (Ctrl+D)`
+                    : 'Compare current kit against MegaDrum module, presets, or .mds files (Ctrl+D)'
+                }
+                className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                  unsyncedCount > 0
+                    ? 'border-amber-500/60 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-950/60'
+                    : 'border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)]'
+                }`}
+              >
+                <GitCompareArrows className="w-3.5 h-3.5 shrink-0" />
+                <span>Diff</span>
+              </button>
+            )}
+
             <label
               title={
                 liveUpdates
@@ -557,6 +595,31 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
             Test Hit
           </button>
 
+          {(onUndo || onRedo) && (
+            <div className="inline-flex items-center rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] overflow-hidden shrink-0">
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={onUndo}
+                title="Undo last edit (Ctrl+Z)"
+                aria-label="Undo last edit"
+                className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-[var(--md-hover)] disabled:opacity-35 disabled:cursor-not-allowed transition-colors border-r border-[var(--md-border)]"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={onRedo}
+                title="Redo edit (Ctrl+Shift+Z)"
+                aria-label="Redo edit"
+                className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-[var(--md-hover)] disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           <PWAInstallButton />
 
           <button
@@ -571,6 +634,18 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
               <VolumeX className="w-4 h-4 text-slate-400" />
             )}
           </button>
+
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              onClick={onOpenShortcuts}
+              title="Keyboard shortcuts & editing tips (?)"
+              aria-label="Keyboard shortcuts"
+              className="p-1.5 text-slate-600 dark:text-slate-300 bg-[var(--md-control)] border border-[var(--md-border-strong)] rounded hover:bg-[var(--md-hover)] transition-colors"
+            >
+              <Keyboard className="w-4 h-4" />
+            </button>
+          )}
 
           <ThemePicker
             theme={theme}

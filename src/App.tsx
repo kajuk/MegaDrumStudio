@@ -24,7 +24,10 @@ import {
   PartialConfigModal,
   PartialConfigModalMode,
 } from './components/PartialConfigModal';
+import { ConfigDiffModal } from './components/ConfigDiffModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { NoteMapProvider } from './contexts/NoteMapContext';
+import { DiffSectionGroup } from './utils/configDiff';
 import { cloneConfig, FACTORY_PRESETS } from './data/presets';
 import {
   getPairPadIds,
@@ -140,6 +143,107 @@ function normalizeConfig(c: MegaDrumConfig): MegaDrumConfig {
   };
 }
 
+function buildTasksForLiveBlocks(keys: string[], cfg: MegaDrumConfig): SysexTaskItem[] {
+  const uniqueKeys = Array.from(new Set(keys));
+  const ch = cfg.chainId;
+  const tasks: SysexTaskItem[] = [];
+
+  for (const key of uniqueKeys) {
+    if (key === 'global') {
+      tasks.push({
+        kind: 'send',
+        packet: encodeGlobalMiscSysex(cfg),
+        verifyRequest: buildRequestGlobalMiscSysex(ch),
+        expectedCmd: MD_SYSEX_CMD.GLOBAL_MISC,
+        label: 'Global Misc',
+      });
+    } else if (key === 'misc') {
+      tasks.push({
+        kind: 'send',
+        packet: encodeMiscSysex(cfg),
+        verifyRequest: buildRequestMiscSysex(ch),
+        expectedCmd: MD_SYSEX_CMD.MISC,
+        label: 'Misc',
+      });
+    } else if (key === 'pedal') {
+      tasks.push({
+        kind: 'send',
+        packet: encodePedalSysex(cfg),
+        verifyRequest: buildRequestPedalSysex(ch),
+        expectedCmd: MD_SYSEX_CMD.PEDAL,
+        label: 'Hi-Hat Pedal',
+      });
+    } else if (key.startsWith('pad:')) {
+      const idx = Number(key.slice(4));
+      const pad = cfg.pads[idx];
+      if (pad) {
+        tasks.push({
+          kind: 'send',
+          packet: encodePadSysex(pad, ch),
+          verifyRequest: buildRequestPadSysex(idx, ch),
+          expectedCmd: MD_SYSEX_CMD.PAD,
+          expectedId: idx + 1,
+          label: `Input ${idx + 1}`,
+        });
+      }
+    } else if (key.startsWith('third:')) {
+      const zIdx = Number(key.slice(6));
+      const zone = cfg.thirdZones[zIdx];
+      if (zone) {
+        tasks.push({
+          kind: 'send',
+          packet: encode3rdSysex(zone, ch),
+          verifyRequest: buildRequest3rdSysex(zIdx, ch),
+          expectedCmd: MD_SYSEX_CMD.THIRD_ZONE,
+          expectedId: zIdx,
+          label: `3rd Zone (Pair ${zIdx + 1})`,
+        });
+      }
+    } else if (key.startsWith('pos:')) {
+      const idx = Number(key.slice(4));
+      const posId = getSysexPosIdForInput(idx, cfg.mcuTypeId);
+      if (posId !== null && cfg.positionals[idx]) {
+        tasks.push({
+          kind: 'send',
+          packet: encodePositionalSysex(cfg.positionals[idx], posId, ch),
+          verifyRequest: buildRequestPosSysex(posId, ch),
+          expectedCmd: MD_SYSEX_CMD.POS,
+          expectedId: posId,
+          label: `Positional ${idx + 1}`,
+        });
+      }
+    } else if (key.startsWith('curve:')) {
+      const cIdx = Number(key.slice(6));
+      const curve = cfg.curves[cIdx];
+      if (curve) {
+        tasks.push({
+          kind: 'send',
+          packet: encodeCurveSysex(cIdx, curve.points, ch),
+          verifyRequest: buildRequestCurveSysex(cIdx, ch),
+          expectedCmd: MD_SYSEX_CMD.CURVE,
+          expectedId: cIdx,
+          label: `Curve ${cIdx + 1}`,
+        });
+      }
+    } else if (key.startsWith('customName:')) {
+      const nIdx = Number(key.slice(11));
+      const name = cfg.customNames?.[nIdx];
+      if (Number.isInteger(nIdx) && nIdx >= 0 && typeof name === 'string') {
+        tasks.push({
+          kind: 'send',
+          packet: buildSaveCustomNameSysex(nIdx, name, ch),
+          verifyRequest: buildRequestCustomNameSysex(nIdx, ch),
+          expectedCmd: MD_SYSEX_CMD.CUSTOM_NAME,
+          expectedId: nIdx,
+          label: `Custom Pad Name ${nIdx + 1}`,
+        });
+      }
+    }
+  }
+
+  return tasks;
+}
+
 export default function App() {
   const [theme, setTheme] = useState<AppThemeId>(() => getSavedTheme());
   const [effectiveTheme, setEffectiveTheme] = useState<Exclude<AppThemeId, 'system'>>(() =>
@@ -180,7 +284,20 @@ export default function App() {
   const [customNamesModalOpen, setCustomNamesModalOpen] = useState<boolean>(false);
   const [midiOptionsModalOpen, setMidiOptionsModalOpen] = useState<boolean>(false);
   const [noteMapModalOpen, setNoteMapModalOpen] = useState<boolean>(false);
+  const [diffModalOpen, setDiffModalOpen] = useState<boolean>(false);
+  const [shortcutsModalOpen, setShortcutsModalOpen] = useState<boolean>(false);
   const [autoSyncPromptOpen, setAutoSyncPromptOpen] = useState<boolean>(false);
+
+  // 40-step grouped Undo / Redo history stack
+  const historyPastRef = useRef<MegaDrumConfig[]>([]);
+  const historyFutureRef = useRef<MegaDrumConfig[]>([]);
+  const lastRecordedConfigRef = useRef<MegaDrumConfig>(cloneConfig(config));
+  const lastHistoryPushAtRef = useRef<number>(0);
+  const skipHistoryRef = useRef<boolean>(false);
+  const [historyState, setHistoryState] = useState<{ canUndo: boolean; canRedo: boolean }>({
+    canUndo: false,
+    canRedo: false,
+  });
   const [showDockedMonitor, setShowDockedMonitor] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(DOCKED_MONITOR_STORAGE_KEY);
@@ -274,6 +391,72 @@ export default function App() {
     }
   }, [config]);
 
+  const isFirstConfigEffectRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    if (isFirstConfigEffectRef.current) {
+      isFirstConfigEffectRef.current = false;
+      lastRecordedConfigRef.current = cloneConfig(config);
+      return;
+    }
+    if (skipHistoryRef.current) {
+      skipHistoryRef.current = false;
+      lastRecordedConfigRef.current = cloneConfig(config);
+      return;
+    }
+    const prevSnap = lastRecordedConfigRef.current;
+    const now = Date.now();
+    if (historyPastRef.current.length === 0 || now - lastHistoryPushAtRef.current > 650) {
+      historyPastRef.current.push(cloneConfig(prevSnap));
+      if (historyPastRef.current.length > 40) {
+        historyPastRef.current.shift();
+      }
+    }
+    lastHistoryPushAtRef.current = now;
+    lastRecordedConfigRef.current = cloneConfig(config);
+    historyFutureRef.current = [];
+    setHistoryState({
+      canUndo: historyPastRef.current.length > 0,
+      canRedo: false,
+    });
+  }, [config]);
+
+  const handleUndo = useCallback(() => {
+    const prevSnap = historyPastRef.current.pop();
+    if (!prevSnap) return;
+    historyFutureRef.current.push(cloneConfig(configRef.current));
+    if (historyFutureRef.current.length > 40) {
+      historyFutureRef.current.shift();
+    }
+    skipHistoryRef.current = true;
+    lastHistoryPushAtRef.current = 0;
+    setConfig(prevSnap);
+    setSelectedPresetId('custom');
+    setHistoryState({
+      canUndo: historyPastRef.current.length > 0,
+      canRedo: historyFutureRef.current.length > 0,
+    });
+    showNotice('Undo applied');
+  }, [showNotice]);
+
+  const handleRedo = useCallback(() => {
+    const nextSnap = historyFutureRef.current.pop();
+    if (!nextSnap) return;
+    historyPastRef.current.push(cloneConfig(configRef.current));
+    if (historyPastRef.current.length > 40) {
+      historyPastRef.current.shift();
+    }
+    skipHistoryRef.current = true;
+    lastHistoryPushAtRef.current = 0;
+    setConfig(nextSnap);
+    setSelectedPresetId('custom');
+    setHistoryState({
+      canUndo: historyPastRef.current.length > 0,
+      canRedo: historyFutureRef.current.length > 0,
+    });
+    showNotice('Redo applied');
+  }, [showNotice]);
+
   useEffect(() => {
     try {
       localStorage.setItem(LIVE_UPDATES_STORAGE_KEY, liveUpdates ? 'true' : 'false');
@@ -346,6 +529,7 @@ export default function App() {
           res.updated.legacyPedalFormat = 'legacy_79b';
         }
         if (!liveSendInFlightRef.current) {
+          skipHistoryRef.current = true;
           setConfig(res.updated);
         }
         setModuleSnapshot((prevSnap) => updateSnapshotFromDecodedSysex(prevSnap, res, packet));
@@ -437,88 +621,7 @@ export default function App() {
     dirtyBlocksRef.current.clear();
 
     const cfg = configRef.current;
-    const ch = cfg.chainId;
-    const tasks: SysexTaskItem[] = [];
-
-    for (const key of keys) {
-      if (key === 'global') {
-        tasks.push({
-          kind: 'send',
-          packet: encodeGlobalMiscSysex(cfg),
-          verifyRequest: buildRequestGlobalMiscSysex(ch),
-          expectedCmd: MD_SYSEX_CMD.GLOBAL_MISC,
-          label: 'Global Misc',
-        });
-      } else if (key === 'misc') {
-        tasks.push({
-          kind: 'send',
-          packet: encodeMiscSysex(cfg),
-          verifyRequest: buildRequestMiscSysex(ch),
-          expectedCmd: MD_SYSEX_CMD.MISC,
-          label: 'Misc',
-        });
-      } else if (key === 'pedal') {
-        tasks.push({
-          kind: 'send',
-          packet: encodePedalSysex(cfg),
-          verifyRequest: buildRequestPedalSysex(ch),
-          expectedCmd: MD_SYSEX_CMD.PEDAL,
-          label: 'Hi-Hat Pedal',
-        });
-      } else if (key.startsWith('pad:')) {
-        const idx = Number(key.slice(4));
-        const pad = cfg.pads[idx];
-        if (pad) {
-          tasks.push({
-            kind: 'send',
-            packet: encodePadSysex(pad, ch),
-            verifyRequest: buildRequestPadSysex(idx, ch),
-            expectedCmd: MD_SYSEX_CMD.PAD,
-            expectedId: idx + 1,
-            label: `Input ${idx + 1}`,
-          });
-        }
-      } else if (key.startsWith('third:')) {
-        const zIdx = Number(key.slice(6));
-        const zone = cfg.thirdZones[zIdx];
-        if (zone) {
-          tasks.push({
-            kind: 'send',
-            packet: encode3rdSysex(zone, ch),
-            verifyRequest: buildRequest3rdSysex(zIdx, ch),
-            expectedCmd: MD_SYSEX_CMD.THIRD_ZONE,
-            expectedId: zIdx,
-            label: `3rd Zone (Pair ${zIdx + 1})`,
-          });
-        }
-      } else if (key.startsWith('pos:')) {
-        const idx = Number(key.slice(4));
-        const posId = getSysexPosIdForInput(idx, cfg.mcuTypeId);
-        if (posId !== null && cfg.positionals[idx]) {
-          tasks.push({
-            kind: 'send',
-            packet: encodePositionalSysex(cfg.positionals[idx], posId, ch),
-            verifyRequest: buildRequestPosSysex(posId, ch),
-            expectedCmd: MD_SYSEX_CMD.POS,
-            expectedId: posId,
-            label: `Positional ${idx + 1}`,
-          });
-        }
-      } else if (key.startsWith('curve:')) {
-        const cIdx = Number(key.slice(6));
-        const curve = cfg.curves[cIdx];
-        if (curve) {
-          tasks.push({
-            kind: 'send',
-            packet: encodeCurveSysex(cIdx, curve.points, ch),
-            verifyRequest: buildRequestCurveSysex(cIdx, ch),
-            expectedCmd: MD_SYSEX_CMD.CURVE,
-            expectedId: cIdx,
-            label: `Curve ${cIdx + 1}`,
-          });
-        }
-      }
-    }
+    const tasks = buildTasksForLiveBlocks(keys, cfg);
 
     if (tasks.length === 0) return;
 
@@ -765,6 +868,7 @@ export default function App() {
               updatedCfg = decoded.updated;
             }
           }
+          skipHistoryRef.current = true;
           setConfig(updatedCfg);
           const latestMidi = midiRef.current;
           const inName = latestMidi.inputs.find((i) => i.id === latestMidi.selectedInputId)?.name;
@@ -921,6 +1025,126 @@ export default function App() {
     },
     [enqueueLiveBlocks]
   );
+
+  const handleBatchUpdatePads = useCallback(
+    (padIds: number[], patch: Partial<PadConfig>) => {
+      if (padIds.length === 0) return;
+      const targetSet = new Set(padIds);
+      const applyLinkedPatch = (p: PadConfig): PadConfig => {
+        const merged: PadConfig = { ...p, ...patch };
+        if (patch.altNoteLinked === true) merged.altNote = merged.note;
+        if (patch.pressrollNoteLinked === true) merged.pressrollNote = merged.note;
+        if (patch.note !== undefined) {
+          if (merged.altNoteLinked && patch.altNote === undefined) merged.altNote = merged.note;
+          if (merged.pressrollNoteLinked && patch.pressrollNote === undefined) {
+            merged.pressrollNote = merged.note;
+          }
+        }
+        return merged;
+      };
+
+      setSelectedPresetId('custom');
+      setConfig((prev) => ({
+        ...prev,
+        pads: prev.pads.map((p) => (targetSet.has(p.id) ? applyLinkedPatch(p) : p)),
+      }));
+      enqueueLiveBlocks(padIds.map((id) => `pad:${id - 1}`));
+      showNotice(`Updated ${padIds.length} input${padIds.length === 1 ? '' : 's'}`);
+    },
+    [enqueueLiveBlocks, showNotice]
+  );
+
+  const handleRevertSelectedInputs = useCallback(
+    (padIds: number[]) => {
+      if (padIds.length === 0) return;
+      let revertedCount = 0;
+      setConfig((prev) => {
+        const next = cloneConfig(prev);
+        for (const padId of padIds) {
+          const idx = padId - 1;
+          const snapPad = moduleSnapshot.pads[idx];
+          const snapPos = moduleSnapshot.positionals[idx];
+          let touched = false;
+          if (snapPad && next.pads[idx]) {
+            next.pads[idx] = { ...snapPad };
+            touched = true;
+          }
+          if (snapPos && next.positionals[idx]) {
+            next.positionals[idx] = { ...snapPos };
+            touched = true;
+          }
+          if (touched) revertedCount++;
+        }
+        return next;
+      });
+      if (revertedCount > 0) {
+        showNotice(
+          `Reverted ${revertedCount} input${revertedCount === 1 ? '' : 's'} to MegaDrum module state`
+        );
+      } else {
+        showNotice('No synced MegaDrum snapshot for the selected inputs — click Get All first', true);
+      }
+    },
+    [moduleSnapshot.pads, moduleSnapshot.positionals, showNotice]
+  );
+
+  const handleSendSelectedInputs = useCallback(
+    async (padIds: number[]) => {
+      if (padIds.length === 0) return;
+      const cfg = configRef.current;
+      const keys: string[] = [];
+      for (const padId of padIds) {
+        const idx = padId - 1;
+        if (idx < 0 || idx >= cfg.pads.length) continue;
+        keys.push(`pad:${idx}`);
+        if (getSysexPosIdForInput(idx, cfg.mcuTypeId) !== null) {
+          keys.push(`pos:${idx}`);
+        }
+      }
+      const tasks = buildTasksForLiveBlocks(keys, cfg);
+      if (tasks.length === 0) return;
+      await executeQueue(
+        tasks,
+        (r) =>
+          `Sent & verified ${padIds.length} selected input${padIds.length === 1 ? '' : 's'} (${r.completed} blocks)`
+      );
+    },
+    [executeQueue]
+  );
+
+  const handleSendModifiedBlocks = useCallback(
+    async (liveBlocks: string[]) => {
+      const tasks = buildTasksForLiveBlocks(liveBlocks, configRef.current);
+      if (tasks.length === 0) {
+        showNotice('No modified SysEx blocks to send');
+        return;
+      }
+      await executeQueue(
+        tasks,
+        (r) =>
+          `Sent & verified ${r.completed} modified block${r.completed === 1 ? '' : 's'} on MegaDrum`
+      );
+    },
+    [executeQueue, showNotice]
+  );
+
+  const handleJumpToDiffSection = useCallback((section: DiffSectionGroup) => {
+    setDiffModalOpen(false);
+    if (section.sectionKind === 'global' || section.sectionKind === 'misc') {
+      setActiveTab('global');
+    } else if (section.sectionKind === 'pedal') {
+      setActiveTab('pedal');
+    } else if (section.sectionKind === 'curve') {
+      setActiveTab('curves');
+    } else if (section.sectionKind === 'customNames') {
+      setCustomNamesModalOpen(true);
+    } else if (section.sectionKind === 'pair') {
+      if (section.pairIndex !== undefined) {
+        setSelectedPairIndex(section.pairIndex);
+      }
+      setActiveTab('pads');
+    }
+  }, []);
 
   const handleUpdate3rdZone = useCallback(
     (pairIndex: number, patch: Partial<ThirdZoneConfig>) => {
@@ -2392,6 +2616,139 @@ export default function App() {
     [config, moduleSnapshot]
   );
 
+  // Global keyboard shortcuts & editing ergonomics
+  useEffect(() => {
+    const isEditableElement = (el: EventTarget | null): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      if (el.isContentEditable) return true;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'INPUT') {
+        const inputType = (el as HTMLInputElement).type;
+        return (
+          inputType !== 'range' &&
+          inputType !== 'checkbox' &&
+          inputType !== 'radio' &&
+          inputType !== 'button'
+        );
+      }
+      return false;
+    };
+
+    const isInteractiveElement = (el: EventTarget | null): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      if (isEditableElement(el)) return true;
+      const tag = el.tagName;
+      return tag === 'INPUT' || tag === 'BUTTON' || tag === 'A';
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+
+      if (e.key === 'Escape') {
+        if (shortcutsModalOpen) {
+          setShortcutsModalOpen(false);
+          return;
+        }
+        if (diffModalOpen) {
+          setDiffModalOpen(false);
+          return;
+        }
+        return;
+      }
+
+      if (mod && key === 'd') {
+        e.preventDefault();
+        setDiffModalOpen((v) => !v);
+        return;
+      }
+
+      if (mod && key === 's') {
+        e.preventDefault();
+        handleExportMds();
+        return;
+      }
+
+      if (mod && key === 'z' && !isEditableElement(e.target)) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+        return;
+      }
+
+      if (e.ctrlKey && !e.metaKey && key === 'y' && !isEditableElement(e.target)) {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      const anyModalOpen =
+        diffModalOpen ||
+        shortcutsModalOpen ||
+        alertModalOpen ||
+        customNamesModalOpen ||
+        midiOptionsModalOpen ||
+        noteMapModalOpen ||
+        crossPadCopyModal.open ||
+        partialConfigModal.open;
+
+      if (!mod && !e.altKey && e.key === '?' && !isEditableElement(e.target)) {
+        e.preventDefault();
+        setShortcutsModalOpen((v) => !v);
+        return;
+      }
+
+      if (anyModalOpen) return;
+
+      const maxPairIdx = Math.max(0, Math.floor(config.global.maxInputs / 2) - 1);
+
+      if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        e.preventDefault();
+        setActiveTab('pads');
+        setSelectedPairIndex((prev) =>
+          e.key === 'ArrowUp' ? Math.max(0, prev - 1) : Math.min(maxPairIdx, prev + 1)
+        );
+        return;
+      }
+
+      if (!mod && !e.altKey && (e.key === '[' || e.key === ']') && !isEditableElement(e.target)) {
+        e.preventDefault();
+        setActiveTab('pads');
+        setSelectedPairIndex((prev) =>
+          e.key === '[' ? Math.max(0, prev - 1) : Math.min(maxPairIdx, prev + 1)
+        );
+        return;
+      }
+
+      if (!mod && !e.altKey && e.code === 'Space' && !isInteractiveElement(e.target)) {
+        e.preventDefault();
+        handleTriggerPad(testHitPadId, 'head');
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    alertModalOpen,
+    config.global.maxInputs,
+    crossPadCopyModal.open,
+    customNamesModalOpen,
+    diffModalOpen,
+    handleExportMds,
+    handleRedo,
+    handleTriggerPad,
+    handleUndo,
+    midiOptionsModalOpen,
+    noteMapModalOpen,
+    partialConfigModal.open,
+    shortcutsModalOpen,
+    testHitPadId,
+  ]);
+
   const isPermissionAlert =
     (midi.connectionPhase === 'error' ||
       midi.connectionPhase === 'sysex_blocked' ||
@@ -2521,6 +2878,12 @@ export default function App() {
         onExportMds={handleExportMds}
         onExportSyx={handleExportSyx}
         onOpenPartialConfig={handleOpenPartialConfig}
+        onOpenDiffModal={() => setDiffModalOpen(true)}
+        canUndo={historyState.canUndo}
+        canRedo={historyState.canRedo}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onOpenShortcuts={() => setShortcutsModalOpen(true)}
         onTestHit={() => handleTriggerPad(testHitPadId, 'head')}
         audioEnabled={audioEnabled}
         onToggleAudio={() => setAudioEnabled((a) => !a)}
@@ -2619,6 +2982,10 @@ export default function App() {
           onSavePairMdp={handleSavePairMdp}
           onLoadPairMdpFile={(file) => handleOpenPartialConfig('import', file)}
           onOpenPartialConfig={handleOpenPartialConfig}
+          onBatchUpdatePads={handleBatchUpdatePads}
+          onSendSelectedInputs={handleSendSelectedInputs}
+          onRevertSelectedInputs={handleRevertSelectedInputs}
+          onDownloadTextFile={handleDownloadTextFile}
         />
       )}
 
@@ -2929,6 +3296,22 @@ export default function App() {
         }
         onApplyImport={handleApplyPartialImport}
         onDownloadTextFile={handleDownloadTextFile}
+      />
+
+      <ConfigDiffModal
+        open={diffModalOpen}
+        config={config}
+        syncSnapshot={moduleSnapshot}
+        midiConnected={midi.connected}
+        onDismiss={() => setDiffModalOpen(false)}
+        onApplyConfigChange={handleApplyPartialImport}
+        onSendModifiedBlocks={handleSendModifiedBlocks}
+        onJumpToSection={handleJumpToDiffSection}
+      />
+
+      <ShortcutsModal
+        open={shortcutsModalOpen}
+        onDismiss={() => setShortcutsModalOpen(false)}
       />
 
       {notice && (
