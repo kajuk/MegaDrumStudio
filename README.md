@@ -1,27 +1,41 @@
 # MegaDrum Studio
 
-Modern TypeScript + React + Web MIDI rewrite of MegaDrum Manager FX (`MDMFX`). Runs directly in Chromium-based browsers (Chrome, Edge, Opera, Brave) with Web MIDI SysEx support, encrypted `.bin` firmware flashing, offline PWA installation, and multi-theme support.
+A modern web-based manager for MegaDrum modules, rewritten from MegaDrum Manager FX (`MDMFX`). It runs directly in your browser without needing to install Java or traditional desktop software.
 
-## Run Directly from GitHub Pages (No Local Install)
+## Features
+* **Browser-Based MIDI:** Connects directly to your MegaDrum module using Web MIDI with full SysEx support.
+* **Firmware Updates:** Supports flashing encrypted `.bin` firmware files directly from the app.
+* **Offline Access:** Can be installed as a standalone desktop or mobile app (PWA) for offline use.
+* **Customizable Appearance:** Includes multiple visual themes.
 
-1. Push this repository to GitHub (e.g. `https://github.com/kajuk/MegaDrumStudio`).
-2. In the GitHub repository, open **Settings → Pages**.
-3. Under **Build and deployment → Source**, choose **GitHub Actions**.
-4. Push to `main` (or trigger the **Deploy MegaDrum Studio to GitHub Pages** workflow under **Actions**).
-5. Once deployed, open `https://kajuk.github.io/MegaDrumStudio/` in Chrome or Edge.
-   - GitHub Pages serves over HTTPS, which enables **Web MIDI (with SysEx)** and **Install as Offline App (PWA)** out of the box.
+## Getting Started (No Installation Required)
 
-## Run Locally
+1. Connect your MegaDrum module to your computer via USB.
+2. Open **[MegaDrum Studio](https://kajuk.github.io/MegaDrumStudio/)** in a Chromium-based browser (**Chrome**, **Edge**, **Opera**, or **Brave**). *(Note: Firefox and Safari do not support Web MIDI).*
+3. When prompted by your browser, **allow MIDI device access** (including SysEx permissions) so the app can communicate with your module.
 
-```bash
-npm install
-npm run dev
-```
+## Optional: Install as an Offline Desktop App
 
-Then open `http://localhost:3000`.
+You can install MegaDrum Studio so it launches from your desktop or applications menu like a regular program and works without an internet connection:
+
+1. Open [https://kajuk.github.io/MegaDrumStudio/](https://kajuk.github.io/MegaDrumStudio/) in Chrome or Edge.
+2. Look for the **Install** icon (a computer screen with a downward arrow) on the right side of the browser's address bar, or open the browser menu (`⋮`) and select **Install MegaDrum Studio**.
+3. Follow the prompt to add it to your system.
+
+---
+
+## For Developers: Run Locally
+
+If you want to modify the code or run a local development server:
+
+1. Clone the repository and install dependencies:
+   ```bash
+   npm install
+   npm run dev
+   ```
+2. Open `http://localhost:3000` in your browser.
 
 To build a production bundle (`dist/`):
-
 ```bash
 npm run build
 npm run preview
