@@ -159,11 +159,14 @@ export interface MiscConfig {
   altNoteChoking: boolean;
 }
 
+export type PedalFormatCompatMode = 'auto' | 'modern_95b' | 'legacy_79b';
+
 export interface MegaDrumConfig {
   version: string;
   mcuTypeId: number; // Constants.MCU_TYPES index
   kitName: string;
   chainId: number; // 0..3
+  legacyPedalFormat?: PedalFormatCompatMode;
   global: GlobalConfig;
   misc: MiscConfig;
   pedal: PedalConfig;
@@ -400,4 +403,93 @@ export function getPadDisplayName(
     return customNames[customIdx];
   }
   return `Custom${customIdx + 1}`;
+}
+
+export interface McuCompatibilityInfo {
+  mcuTypeId: number;
+  label: string;
+  family: 'atmega' | 'stm32_legacy' | 'stm32_modern' | 'unknown';
+  positionalInputsSummary: string;
+  maxCustomPadNames: number;
+  defaultLegacyPedal: boolean;
+  notes: string;
+}
+
+export function getMcuCompatibilityInfo(mcuTypeId: number): McuCompatibilityInfo {
+  const label = MD_MCU_TYPES[mcuTypeId] || `Unknown (${mcuTypeId})`;
+  if (mcuTypeId === 1) {
+    return {
+      mcuTypeId,
+      label,
+      family: 'atmega',
+      positionalInputsSummary: '4 head inputs (Snare, Ride, Crash, Tom1)',
+      maxCustomPadNames: 16,
+      defaultLegacyPedal: false,
+      notes: 'Legacy Atmega644 MCU: 16 custom pad names, 4 positional sensing channels, shorter EEPROM slot capacity.',
+    };
+  }
+  if (mcuTypeId === 2) {
+    return {
+      mcuTypeId,
+      label,
+      family: 'atmega',
+      positionalInputsSummary: '8 head inputs (Inputs 4, 6, 8, 10, 12, 14, 16, 18)',
+      maxCustomPadNames: 32,
+      defaultLegacyPedal: false,
+      notes: 'Legacy Atmega1284 MCU: 32 custom pad names, 8 positional sensing channels.',
+    };
+  }
+  if (mcuTypeId === 9) {
+    return {
+      mcuTypeId,
+      label,
+      family: 'stm32_legacy',
+      positionalInputsSummary: 'All 55 inputs',
+      maxCustomPadNames: 32,
+      defaultLegacyPedal: true,
+      notes: 'STM32F205TEST1 early build uses legacy 79-byte 5-zone pedal SysEx (no Semi-Open 2 / Half-Open 2).',
+    };
+  }
+  if (mcuTypeId >= 3) {
+    return {
+      mcuTypeId,
+      label,
+      family: 'stm32_modern',
+      positionalInputsSummary: 'All 55 inputs',
+      maxCustomPadNames: 32,
+      defaultLegacyPedal: false,
+      notes: 'Modern ARM STM32/GD32 MCU: full 95-byte 7-zone pedal SysEx, 32 custom pad names, and full positional sensing.',
+    };
+  }
+  return {
+    mcuTypeId,
+    label,
+    family: 'unknown',
+    positionalInputsSummary: 'All 55 inputs (default STM32 map)',
+    maxCustomPadNames: 32,
+    defaultLegacyPedal: false,
+    notes: 'Query Version & MCU when connected, or pick your target MCU manually for offline .syx exports.',
+  };
+}
+
+export function isLegacyPedalFormat(
+  config: Pick<MegaDrumConfig, 'legacyPedalFormat' | 'mcuTypeId' | 'version'>,
+  detectedMcuTypeId?: number | null,
+  detectedVersion?: string | null
+): boolean {
+  if (config.legacyPedalFormat === 'legacy_79b') return true;
+  if (config.legacyPedalFormat === 'modern_95b') return false;
+
+  const effectiveMcu =
+    detectedMcuTypeId !== undefined && detectedMcuTypeId !== null
+      ? detectedMcuTypeId
+      : config.mcuTypeId;
+  if (effectiveMcu === 9) return true; // MCU_TYPE_STM32F205TEST1
+
+  const verStr = detectedVersion || config.version;
+  if (verStr && /^\d{8}$/.test(verStr)) {
+    const verNum = Number(verStr);
+    if (verNum > 0 && verNum < 20170101) return true;
+  }
+  return false;
 }

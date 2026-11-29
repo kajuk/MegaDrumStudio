@@ -1,6 +1,13 @@
 import React from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, Check, Cpu, Monitor, Moon, Sun } from 'lucide-react';
-import { GlobalConfig, MD_MCU_TYPES, MiscConfig, ModuleSyncSnapshot } from '../types/megadrum';
+import { ArrowDownToLine, ArrowUpFromLine, Check, Cpu, Monitor, Moon, ShieldAlert, Sun } from 'lucide-react';
+import {
+  getMcuCompatibilityInfo,
+  GlobalConfig,
+  MD_MCU_TYPES,
+  MiscConfig,
+  ModuleSyncSnapshot,
+  PedalFormatCompatMode,
+} from '../types/megadrum';
 import { getFieldSync, getGlobalSyncSummary, getMiscSyncSummary } from '../utils/syncStatus';
 import { AppThemeId, THEME_OPTIONS } from '../utils/theme';
 import { SliderParam } from './KitPadsView';
@@ -30,6 +37,12 @@ interface GlobalMiscViewProps {
   chainId: number;
   version: string;
   mcuTypeId: number;
+  configMcuTypeId: number;
+  detectedMcuTypeId: number | null;
+  pedalFormatMode: PedalFormatCompatMode;
+  isLegacyPedal: boolean;
+  onUpdateMcuTypeId: (mcuTypeId: number) => void;
+  onUpdatePedalFormatMode: (mode: PedalFormatCompatMode) => void;
   theme: AppThemeId;
   effectiveTheme: Exclude<AppThemeId, 'system'>;
   onSelectTheme: (theme: AppThemeId) => void;
@@ -71,6 +84,12 @@ export const GlobalMiscView: React.FC<GlobalMiscViewProps> = ({
   chainId,
   version,
   mcuTypeId,
+  configMcuTypeId,
+  detectedMcuTypeId,
+  pedalFormatMode,
+  isLegacyPedal,
+  onUpdateMcuTypeId,
+  onUpdatePedalFormatMode,
   theme,
   effectiveTheme,
   onSelectTheme,
@@ -91,6 +110,8 @@ export const GlobalMiscView: React.FC<GlobalMiscViewProps> = ({
   onQueryHardware,
 }) => {
   const mcuName = MD_MCU_TYPES[mcuTypeId] || `Unknown (${mcuTypeId})`;
+  const effectiveMcuId = detectedMcuTypeId !== null ? detectedMcuTypeId : configMcuTypeId;
+  const mcuInfo = getMcuCompatibilityInfo(effectiveMcuId);
   const snapGlobal = syncSnapshot.global;
   const snapMisc = syncSnapshot.misc;
   const globalSummary = getGlobalSyncSummary(globalConfig, snapGlobal);
@@ -486,6 +507,88 @@ export const GlobalMiscView: React.FC<GlobalMiscViewProps> = ({
             </div>
           </section>
         </div>
+
+        {/* Legacy Hardware & Firmware Compatibility */}
+        <section className="border border-[var(--md-border)] rounded-lg bg-[var(--md-panel)] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--md-border)] pb-3">
+            <div>
+              <h2 className="text-sm font-display font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                Legacy Hardware &amp; Firmware Compatibility
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Configure target MCU profile (Atmega644 / Atmega1284 / STM32) and 79-byte legacy vs. 95-byte modern Hi-Hat Pedal SysEx framing
+              </p>
+            </div>
+            <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
+              Active Packet: <strong>{isLegacyPedal ? '79B Legacy (5-Zone)' : '95B Modern (7-Zone)'}</strong>
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Target MCU Profile {detectedMcuTypeId !== null ? '(Hardware Detected)' : '(Offline / Export Target)'}
+              </label>
+              <select
+                value={effectiveMcuId}
+                disabled={midiConnected && detectedMcuTypeId !== null}
+                onChange={(e) => onUpdateMcuTypeId(Number(e.target.value))}
+                className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-[#0E121A] border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 disabled:opacity-65"
+              >
+                {MD_MCU_TYPES.map((label, idx) => (
+                  <option key={label} value={idx}>
+                    {idx} — {label}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {mcuInfo.notes}
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Hi-Hat Pedal SysEx Format (Cmd 0x02)
+              </label>
+              <select
+                value={pedalFormatMode}
+                onChange={(e) => onUpdatePedalFormatMode(e.target.value as PedalFormatCompatMode)}
+                className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-[#0E121A] border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
+              >
+                <option value="auto">
+                  Auto-Detect from MCU / Firmware ({isLegacyPedal ? 'Currently Legacy 79B' : 'Currently Modern 95B'})
+                </option>
+                <option value="modern_95b">Modern 95-Byte (7-Zone: Semi-Open 2 &amp; Half-Open 2)</option>
+                <option value="legacy_79b">Legacy 79-Byte (Pre-2017 / STM32F205TEST1 / 5-Zone)</option>
+              </select>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Incoming legacy shorter SysEx frames (Misc, Pad, 3rd Zone, and 79B Pedal) and legacy MDM .mds files are decoded automatically.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+            <div className="p-3 rounded-md border border-[var(--md-border)] bg-[var(--md-inset)] space-y-0.5">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Positional Sensing Map</div>
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                {mcuInfo.positionalInputsSummary}
+              </div>
+            </div>
+            <div className="p-3 rounded-md border border-[var(--md-border)] bg-[var(--md-inset)] space-y-0.5">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Custom EEPROM Pad Names</div>
+              <div className="text-xs font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                Up to {mcuInfo.maxCustomPadNames} names (8 chars each)
+              </div>
+            </div>
+            <div className="p-3 rounded-md border border-[var(--md-border)] bg-[var(--md-inset)] space-y-0.5">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Pedal SysEx Frame Size</div>
+              <div className="text-xs font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                {isLegacyPedal ? '79 bytes (5 Hi-Hat Zones)' : '95 bytes (7 Hi-Hat Zones)'}
+              </div>
+            </div>
+          </div>
+        </section>
 
         {/* Dedicated MIDI2 / MIDI Thru Port Routing & SysEx Transport Options */}
         <section className="border border-[var(--md-border)] rounded-lg bg-[var(--md-panel)] p-5 space-y-4">

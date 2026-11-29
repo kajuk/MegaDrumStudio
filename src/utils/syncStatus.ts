@@ -2,6 +2,7 @@ import {
   CurveConfig,
   FieldSyncInfo,
   GlobalConfig,
+  isLegacyPedalFormat,
   MegaDrumConfig,
   MiscConfig,
   ModuleSyncSnapshot,
@@ -224,6 +225,17 @@ export const PEDAL_WIRE_KEYS: (keyof PedalConfig)[] = [
   'splashNote',
 ];
 
+export const PEDAL_LEGACY_EXCLUDED_KEYS = new Set<keyof PedalConfig>([
+  'semiOpenLevel2',
+  'halfOpenLevel2',
+  'bowSemiOpen2Note',
+  'edgeSemiOpen2Note',
+  'bellSemiOpen2Note',
+  'bowHalfOpen2Note',
+  'edgeHalfOpen2Note',
+  'bellHalfOpen2Note',
+]);
+
 export interface SectionSyncSummary {
   state: ParamSyncState;
   diffCount: number;
@@ -326,9 +338,13 @@ export function getPairSyncSummary(
 
 export function getPedalSyncSummary(
   pedal: PedalConfig,
-  snapPedal: PedalConfig | null | undefined
+  snapPedal: PedalConfig | null | undefined,
+  isLegacyPedal = false
 ): SectionSyncSummary {
-  return countDiffs(pedal, snapPedal, PEDAL_WIRE_KEYS);
+  const keys = isLegacyPedal
+    ? PEDAL_WIRE_KEYS.filter((k) => !PEDAL_LEGACY_EXCLUDED_KEYS.has(k))
+    : PEDAL_WIRE_KEYS;
+  return countDiffs(pedal, snapPedal, keys);
 }
 
 export function getCurvePointSync(
@@ -390,7 +406,11 @@ export function getTotalModifiedCount(
     modifiedFields += m.diffCount;
     modifiedSections++;
   }
-  const p = getPedalSyncSummary(config.pedal, snapshot.pedal);
+  const p = getPedalSyncSummary(
+    config.pedal,
+    snapshot.pedal,
+    isLegacyPedalFormat(config)
+  );
   if (p.diffCount > 0) {
     modifiedFields += p.diffCount;
     modifiedSections++;

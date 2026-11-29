@@ -1,5 +1,6 @@
 import {
   getMaxCustomPadNames,
+  isLegacyPedalFormat,
   MD_MCU_TYPES,
   MegaDrumConfig,
   PadConfig,
@@ -425,9 +426,12 @@ export function encodeCurveSysex(curveIndex: number, points: number[], chainId =
   return new Uint8Array(bytes);
 }
 
-export function encodePedalSysex(config: MegaDrumConfig): Uint8Array {
+export function encodePedalSysex(
+  config: MegaDrumConfig,
+  forceLegacy79?: boolean
+): Uint8Array {
   const p = config.pedal;
-  const isOldMcu = config.mcuTypeId === MCU_TYPE_STM32F205TEST1;
+  const isOldMcu = forceLegacy79 ?? isLegacyPedalFormat(config);
   const flags1 =
     (p.type === 'foot_controller' ? 1 : 0) |
     ((p.autoLevels ? 1 : 0) << 1) |
@@ -576,6 +580,7 @@ export interface DecodedSysexResult {
   description: string;
   pedalRawLevel?: number;
   triggeredInputId?: number;
+  detectedLegacyPedal?: boolean;
 }
 
 export function applyIncomingSysexPacket(
@@ -614,14 +619,22 @@ export function applyIncomingSysexPacket(
 
   const next = cloneConfig(current);
 
-  if (cmd === MD_SYSEX_CMD.GLOBAL_MISC && packet.length >= MD_SYSEX_SIZE.GLOBAL_MISC) {
+  if (cmd === MD_SYSEX_CMD.GLOBAL_MISC && packet.length >= 11) {
     let i = 4;
+    const endIdx = packet.length - 1;
     next.global.lcdContrast = 100 - sysex2byte(packet[i++], packet[i++]);
     next.global.maxInputs = Math.max(18, Math.min(56, sysex2byte(packet[i++], packet[i++])));
-    const flags = sysex2short(packet[i++], packet[i++], packet[i++], packet[i++]);
-    next.global.customPadNames = (flags & (1 << 1)) !== 0;
-    next.global.customConfigNames = (flags & (1 << 2)) !== 0;
-    next.global.midi2ForSysex = (flags & (1 << 5)) !== 0;
+    if (i + 3 < endIdx) {
+      const flags = sysex2short(packet[i++], packet[i++], packet[i++], packet[i++]);
+      next.global.customPadNames = (flags & (1 << 1)) !== 0;
+      next.global.customConfigNames = (flags & (1 << 2)) !== 0;
+      next.global.midi2ForSysex = (flags & (1 << 5)) !== 0;
+    } else if (i + 1 < endIdx) {
+      const flags = sysex2byte(packet[i++], packet[i++]);
+      next.global.customPadNames = (flags & (1 << 1)) !== 0;
+      next.global.customConfigNames = (flags & (1 << 2)) !== 0;
+      next.global.midi2ForSysex = (flags & (1 << 5)) !== 0;
+    }
     return {
       cmd,
       updated: next,
@@ -629,14 +642,21 @@ export function applyIncomingSysexPacket(
     };
   }
 
-  if (cmd === MD_SYSEX_CMD.MISC && packet.length >= MD_SYSEX_SIZE.MISC) {
+  if (cmd === MD_SYSEX_CMD.MISC && packet.length >= 13) {
     let i = 4;
+    const endIdx = packet.length - 1;
     next.misc.noteOff = sysex2short(packet[i++], packet[i++], 0, 0);
     next.misc.latency = sysex2byte(packet[i++], packet[i++]);
     const flags = sysex2short(packet[i++], packet[i++], packet[i++], packet[i++]);
-    next.misc.pressroll = sysex2short(packet[i++], packet[i++], 0, 0);
-    next.misc.octaveShift = sysex2byte(packet[i++], packet[i++]);
-    next.misc.noiseFilter = sysex2byte(packet[i++], packet[i++]) & 0x0f;
+    if (i + 1 < endIdx) {
+      next.misc.pressroll = sysex2short(packet[i++], packet[i++], 0, 0);
+    }
+    if (i + 1 < endIdx) {
+      next.misc.octaveShift = sysex2byte(packet[i++], packet[i++]);
+    }
+    if (i + 1 < endIdx) {
+      next.misc.noiseFilter = sysex2byte(packet[i++], packet[i++]) & 0x0f;
+    }
     next.misc.allGainsLow = (flags & 1) !== 0;
     next.misc.altNoteChoking = (flags & (1 << 1)) !== 0;
     next.misc.bigVuMeter = (flags & (1 << 2)) !== 0;
@@ -649,15 +669,18 @@ export function applyIncomingSysexPacket(
     return {
       cmd,
       updated: next,
-      description: `Misc synced (Latency ${(next.misc.latency / 10).toFixed(1)} ms)`,
+      description: `Misc synced (Latency ${(next.misc.latency / 10).toFixed(1)} ms${
+        packet.length < MD_SYSEX_SIZE.MISC ? `, legacy ${packet.length}B` : ''
+      })`,
     };
   }
 
-  if (cmd === MD_SYSEX_CMD.PAD && packet.length >= MD_SYSEX_SIZE.PAD) {
+  if (cmd === MD_SYSEX_CMD.PAD && packet.length >= 28) {
     const idx = pointer - 1;
     if (idx >= 0 && idx < next.pads.length) {
       const p = next.pads[idx];
       let i = 5;
+      const endIdx = packet.length - 1;
       const bNote = sysex2byte(packet[i++], packet[i++]);
       p.disabled = (bNote & 0x80) > 0;
       p.note = bNote & 0x7f;
@@ -691,14 +714,22 @@ export function applyIncomingSysexPacket(
       p.shift = (bComp & 0x38) >> 3;
       p.padFunction = (bComp & 0xc0) >> 6;
 
-      p.customNameIndex = sysex2byte(packet[i++], packet[i++]);
+      if (i + 1 < endIdx) {
+        p.customNameIndex = sysex2byte(packet[i++], packet[i++]);
+      }
 
-      const bRoll = sysex2byte(packet[i++], packet[i++]);
-      p.extraFalseSupp = (bRoll & 0x01) !== 0;
-      p.rollSmoothLevel = (bRoll & 0x06) >> 1;
+      if (i + 1 < endIdx) {
+        const bRoll = sysex2byte(packet[i++], packet[i++]);
+        p.extraFalseSupp = (bRoll & 0x01) !== 0;
+        p.rollSmoothLevel = (bRoll & 0x06) >> 1;
+      }
 
-      p.pressrollNote = sysex2byte(packet[i++], packet[i++]);
-      p.altNote = sysex2byte(packet[i++], packet[i++]);
+      if (i + 1 < endIdx) {
+        p.pressrollNote = sysex2byte(packet[i++], packet[i++]);
+      }
+      if (i + 1 < endIdx) {
+        p.altNote = sysex2byte(packet[i++], packet[i++]);
+      }
       if (p.altNote !== p.note) p.altNoteLinked = false;
       if (p.pressrollNote !== p.note) p.pressrollNoteLinked = false;
 
@@ -706,29 +737,40 @@ export function applyIncomingSysexPacket(
         cmd,
         id: pointer,
         updated: next,
-        description: `Input ${p.id} (${p.name}) synced from MegaDrum`,
+        description: `Input ${p.id} (${p.name}) synced from MegaDrum${
+          packet.length < MD_SYSEX_SIZE.PAD ? ` (legacy ${packet.length}B)` : ''
+        }`,
       };
     }
   }
 
-  if (cmd === MD_SYSEX_CMD.THIRD_ZONE && packet.length >= MD_SYSEX_SIZE.THIRD_ZONE) {
+  if (cmd === MD_SYSEX_CMD.THIRD_ZONE && packet.length >= 10) {
     if (pointer >= 0 && pointer < next.thirdZones.length) {
       const z = next.thirdZones[pointer];
       let i = 5;
+      const endIdx = packet.length - 1;
       const bNote = sysex2byte(packet[i++], packet[i++]);
       z.note = bNote & 0x7f;
       z.disabled = (bNote & 0x80) > 0;
       z.threshold = sysex2byte(packet[i++], packet[i++]);
-      z.pressrollNote = sysex2byte(packet[i++], packet[i++]);
-      z.altNote = sysex2byte(packet[i++], packet[i++]);
-      z.dampenedNote = sysex2byte(packet[i++], packet[i++]);
+      if (i + 1 < endIdx) {
+        z.pressrollNote = sysex2byte(packet[i++], packet[i++]);
+      }
+      if (i + 1 < endIdx) {
+        z.altNote = sysex2byte(packet[i++], packet[i++]);
+      }
+      if (i + 1 < endIdx) {
+        z.dampenedNote = sysex2byte(packet[i++], packet[i++]);
+      }
       if (z.altNote !== z.note) z.altNoteLinked = false;
       if (z.pressrollNote !== z.note) z.pressrollNoteLinked = false;
       return {
         cmd,
         id: pointer,
         updated: next,
-        description: `3rd Zone (Pair ${pointer + 1}) synced from MegaDrum`,
+        description: `3rd Zone (Pair ${pointer + 1}) synced from MegaDrum${
+          packet.length < MD_SYSEX_SIZE.THIRD_ZONE ? ` (legacy ${packet.length}B)` : ''
+        }`,
       };
     }
   }
@@ -843,7 +885,10 @@ export function applyIncomingSysexPacket(
     return {
       cmd,
       updated: next,
-      description: `Hi-Hat Pedal configuration synced (${packet.length}B)`,
+      description: `Hi-Hat Pedal configuration synced (${packet.length}B${
+        isOld ? ' · Legacy 5-Zone' : ''
+      })`,
+      detectedLegacyPedal: isOld,
     };
   }
 
@@ -1121,7 +1166,11 @@ export function parseMds(text: string, fallback: MegaDrumConfig): MegaDrumConfig
     const asBool = val.toLowerCase() === 'true' || val === '1';
     const asNum = Number(val);
 
-    if (key.startsWith('global_misc.')) {
+    if (key === 'version' && val) {
+      next.version = val;
+    } else if (key === 'mcu_type' && !Number.isNaN(asNum)) {
+      next.mcuTypeId = asNum;
+    } else if (key.startsWith('global_misc.')) {
       const sub = key.slice('global_misc.'.length);
       if (sub === 'lcd_contrast' && !Number.isNaN(asNum)) next.global.lcdContrast = asNum;
       if (sub === 'inputs_count' && !Number.isNaN(asNum)) next.global.maxInputs = asNum;
@@ -1145,11 +1194,57 @@ export function parseMds(text: string, fallback: MegaDrumConfig): MegaDrumConfig
       if (sub === 'send_triggered_in') next.misc.sendTriggeredIn = asBool;
       if (sub === 'alt_note_choking') next.misc.altNoteChoking = asBool;
     } else if (key.startsWith('pedal.')) {
-      const sub = key.slice('pedal.'.length);
-      if (sub === 'type') {
-        next.pedal.type = asBool || val === 'foot_controller' ? 'foot_controller' : 'potentiometer';
-      } else if (sub === 'new_algorithm') {
-        next.pedal.newAlgorithm = asBool;
+      const rawSub = key.slice('pedal.'.length);
+      const LEGACY_PEDAL_KEY_ALIASES: Record<string, string> = {
+        new_algorithm: 'newAlgorithm',
+        auto_levels: 'autoLevels',
+        alt_in: 'altIn',
+        reverse_levels: 'reverseLevels',
+        soft_chicks: 'softChicks',
+        chick_delay: 'chickDelay',
+        cc_rdc_lvl: 'ccRdcLvl',
+        low_level: 'lowLevel',
+        high_level: 'highLevel',
+        open_level: 'openLevel',
+        closed_level: 'closedLevel',
+        semi_open_level: 'semiOpenLevel',
+        semi_open_level2: 'semiOpenLevel2',
+        half_open_level: 'halfOpenLevel',
+        half_open_level2: 'halfOpenLevel2',
+        short_thres: 'shortThres',
+        long_thres: 'longThres',
+        chick_thres: 'chickThres',
+        hh_input: 'hhInput',
+        chick_min_vel: 'chickParam1',
+        chick_max_vel: 'chickParam2',
+        chick_dead_time: 'chickParam3',
+        chick_curve: 'chickCurve',
+        bowSO: 'bowSemiOpenNote',
+        edgeSO: 'edgeSemiOpenNote',
+        bellSO: 'bellSemiOpenNote',
+        bowHO: 'bowHalfOpenNote',
+        edgeHO: 'edgeHalfOpenNote',
+        bellHO: 'bellHalfOpenNote',
+        bowSC: 'bowSemiClosedNote',
+        edgeSC: 'edgeSemiClosedNote',
+        bellSC: 'bellSemiClosedNote',
+        bowClosed: 'bowClosedNote',
+        edgeClosed: 'edgeClosedNote',
+        bellClosed: 'bellClosedNote',
+        chick: 'chickNote',
+        splash: 'splashNote',
+      };
+      const sub = LEGACY_PEDAL_KEY_ALIASES[rawSub] ?? rawSub;
+      if (sub === 'legacy_format') {
+        if (val === 'legacy_79b' || val === 'modern_95b' || val === 'auto') {
+          next.legacyPedalFormat = val;
+        }
+      } else if (sub === 'type') {
+        const lowerVal = val.toLowerCase();
+        next.pedal.type =
+          asBool || lowerVal === 'foot_controller' || lowerVal === 'footcontr'
+            ? 'foot_controller'
+            : 'potentiometer';
       } else if (sub in next.pedal) {
         const cur = next.pedal[sub as keyof typeof next.pedal];
         if (typeof cur === 'boolean') {
@@ -1162,10 +1257,21 @@ export function parseMds(text: string, fallback: MegaDrumConfig): MegaDrumConfig
       const inMatch = key.match(/^input\[(\d+)\]\.(.+)$/);
       if (inMatch) {
         const padIdx = Number(inMatch[1]) - 1;
-        const sub = inMatch[2];
+        const rawSub = inMatch[2];
+        const LEGACY_PAD_KEY_ALIASES: Record<string, string> = {
+          highLevel: 'levelMax',
+          high_level: 'levelMax',
+          dualHead: 'dual',
+          dual_head: 'dual',
+          thirdZone: 'threeWay',
+          third_zone: 'threeWay',
+          chan: 'midiChannel',
+        };
+        const sub = LEGACY_PAD_KEY_ALIASES[rawSub] ?? rawSub;
         const pad = next.pads[padIdx];
         if (pad) {
           if (sub === 'channel' && !Number.isNaN(asNum)) pad.midiChannel = Math.max(1, Math.min(16, asNum + 1));
+          else if (sub === 'midiChannel' && !Number.isNaN(asNum)) pad.midiChannel = Math.max(1, Math.min(16, asNum));
           else if (sub === 'function' && !Number.isNaN(asNum)) pad.padFunction = asNum;
           else if (sub === 'name' && !Number.isNaN(asNum)) pad.customNameIndex = asNum;
           else if (sub === 'altNote_linked') pad.altNoteLinked = asBool;

@@ -71,11 +71,22 @@ export function getVelocityTier(vel: number): {
 
 export function getPedalStateLabel(pedalCcValue: number, config: MegaDrumConfig): string {
   const p = config.pedal;
+  const legacy =
+    config.legacyPedalFormat === 'legacy_79b' ||
+    (config.legacyPedalFormat !== 'modern_95b' && config.mcuTypeId === 9);
+
   if (pedalCcValue >= p.closedLevel) return 'Closed';
-  if (pedalCcValue >= p.halfOpenLevel2) return 'Half-Open 2';
-  if (pedalCcValue >= p.halfOpenLevel) return 'Half-Open';
-  if (pedalCcValue >= p.semiOpenLevel2) return 'Semi-Open 2';
-  if (pedalCcValue >= p.semiOpenLevel) return 'Semi-Open';
+  if (legacy) {
+    if (pedalCcValue > p.halfOpenLevel) return 'Semi-Closed';
+    if (pedalCcValue > p.semiOpenLevel) return 'Half-Open';
+    if (pedalCcValue > p.openLevel) return 'Semi-Open';
+    return 'Open';
+  }
+  if (pedalCcValue > p.halfOpenLevel2) return 'Semi-Closed';
+  if (pedalCcValue > p.halfOpenLevel) return 'Half-Open 2';
+  if (pedalCcValue > p.semiOpenLevel2) return 'Half-Open 1';
+  if (pedalCcValue > p.semiOpenLevel) return 'Semi-Open 2';
+  if (pedalCcValue > p.openLevel) return 'Semi-Open 1';
   return 'Open';
 }
 

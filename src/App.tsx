@@ -35,12 +35,14 @@ import {
   ActiveHit,
   getMaxCustomPadNames,
   GlobalConfig,
+  isLegacyPedalFormat,
   MD_MCU_TYPES,
   MegaDrumConfig,
   MiscConfig,
   ModuleSyncSnapshot,
   PadConfig,
   PedalConfig,
+  PedalFormatCompatMode,
   PositionalConfig,
   ThirdZoneConfig,
   ZoneMode,
@@ -336,6 +338,12 @@ export default function App() {
           setDetectedHardware((prev) => ({ ...prev, version: res.updated.version }));
         } else if (res.cmd === MD_SYSEX_CMD.MCU_TYPE) {
           setDetectedHardware((prev) => ({ ...prev, mcuTypeId: res.updated.mcuTypeId }));
+        }
+        if (
+          res.detectedLegacyPedal &&
+          (!current.legacyPedalFormat || current.legacyPedalFormat === 'auto')
+        ) {
+          res.updated.legacyPedalFormat = 'legacy_79b';
         }
         if (!liveSendInFlightRef.current) {
           setConfig(res.updated);
@@ -1810,8 +1818,60 @@ export default function App() {
     );
   }, [executeQueue]);
 
+  const handleUpdatePedalFormatMode = useCallback(
+    (mode: PedalFormatCompatMode) => {
+      setConfig((prev) => ({ ...prev, legacyPedalFormat: mode }));
+      showNotice(
+        mode === 'legacy_79b'
+          ? 'Hi-Hat Pedal format set to Legacy 79-Byte (5-Zone / Pre-2017)'
+          : mode === 'modern_95b'
+          ? 'Hi-Hat Pedal format set to Modern 95-Byte (7-Zone)'
+          : 'Hi-Hat Pedal format set to Auto-Detect from MCU / Firmware'
+      );
+    },
+    [showNotice]
+  );
+
+  const handleUpdateMcuTypeId = useCallback(
+    (nextMcuTypeId: number) => {
+      setConfig((prev) => ({ ...prev, mcuTypeId: nextMcuTypeId }));
+      const label = MD_MCU_TYPES[nextMcuTypeId] || `MCU #${nextMcuTypeId}`;
+      showNotice(`Target MCU profile set to ${label}`);
+    },
+    [showNotice]
+  );
+
+  const handlePollPedalRawSilent = useCallback(async (): Promise<number | null> => {
+    if (!midi.connected) return null;
+    const ch = configRef.current.chainId;
+    inBatchRef.current = true;
+    try {
+      const res = await midi.runSysexQueue(
+        [
+          {
+            kind: 'request',
+            packet: buildRequestPedalRawSysex(ch),
+            expectedCmd: MD_SYSEX_CMD.PEDAL_LEVEL_RAW,
+            label: 'Poll Pedal Raw ADC',
+          },
+        ],
+        { maxRetries: 1, timeoutMs: 240, delayMs: 0, abortOnFirstTimeout: true }
+      );
+      if (res.ok && res.responses[0]) {
+        const decoded = applyIncomingSysexPacket(res.responses[0], configRef.current);
+        if (decoded?.pedalRawLevel !== undefined) {
+          setLastRawAdc(decoded.pedalRawLevel);
+          return decoded.pedalRawLevel;
+        }
+      }
+      return null;
+    } finally {
+      inBatchRef.current = false;
+    }
+  }, [midi]);
+
   const handleRequestPedalRawLevel = useCallback(
-    async (assignTo?: 'low' | 'high') => {
+    async (assignTo?: 'low' | 'high'): Promise<number | null> => {
       const ch = configRef.current.chainId;
       const res = await executeQueue(
         [
@@ -1837,8 +1897,10 @@ export default function App() {
             handleUpdatePedal({ highLevel: raw });
             showNotice(`Captured Pedal High Level = ${raw}`);
           }
+          return raw;
         }
       }
+      return null;
     },
     [executeQueue, handleUpdatePedal, showNotice]
   );
@@ -2563,12 +2625,24 @@ export default function App() {
       {activeTab === 'pedal' && (
         <PedalView
           pedal={config.pedal}
+          pads={config.pads}
+          thirdZones={config.thirdZones}
           curves={config.curves}
           syncSnapshot={moduleSnapshot}
           livePedalPosition={livePedalPosition}
           lastRawAdc={lastRawAdc}
+          midiConnected={midi.connected}
           audioEnabled={audioEnabled}
+          pedalFormatMode={config.legacyPedalFormat ?? 'auto'}
+          isLegacyPedal={isLegacyPedalFormat(
+            config,
+            midi.connected ? detectedHardware.mcuTypeId : null,
+            midi.connected ? detectedHardware.version : null
+          )}
+          onUpdatePedalFormatMode={handleUpdatePedalFormatMode}
           onUpdatePedal={handleUpdatePedal}
+          onUpdatePad={handleUpdatePad}
+          onUpdate3rdZone={handleUpdate3rdZone}
           onRevertPedalToModule={handleRevertPedalToModule}
           onSimulatePedalMove={(ccVal) => {
             setLivePedalPosition(ccVal);
@@ -2589,6 +2663,12 @@ export default function App() {
           onSendPedalSysex={handleSendPedalSysex}
           onRequestPedalSysex={handleRequestPedalSysex}
           onRequestPedalRawLevel={handleRequestPedalRawLevel}
+          onPollPedalRawSilent={handlePollPedalRawSilent}
+          onJumpToHiHatPair={(pairIdx) => {
+            setSelectedPairIndex(pairIdx);
+            setActiveTab('pads');
+          }}
+          onNotice={showNotice}
         />
       )}
 
@@ -2648,6 +2728,16 @@ export default function App() {
               ? detectedHardware.mcuTypeId
               : 0
           }
+          configMcuTypeId={config.mcuTypeId}
+          detectedMcuTypeId={midi.connected ? detectedHardware.mcuTypeId : null}
+          pedalFormatMode={config.legacyPedalFormat ?? 'auto'}
+          isLegacyPedal={isLegacyPedalFormat(
+            config,
+            midi.connected ? detectedHardware.mcuTypeId : null,
+            midi.connected ? detectedHardware.version : null
+          )}
+          onUpdateMcuTypeId={handleUpdateMcuTypeId}
+          onUpdatePedalFormatMode={handleUpdatePedalFormatMode}
           theme={theme}
           effectiveTheme={effectiveTheme}
           onSelectTheme={setTheme}
