@@ -105,6 +105,7 @@ const STORAGE_KEY = 'megadrum_studio_config_v2';
 const LIVE_UPDATES_STORAGE_KEY = 'megadrum_studio_live_updates_v1';
 const AUTO_SELECT_STORAGE_KEY = 'megadrum_studio_auto_select_hit_v1';
 const DOCKED_MONITOR_STORAGE_KEY = 'megadrum_studio_docked_monitor_v1';
+const AUDIO_ENABLED_STORAGE_KEY = 'megadrum_studio_audio_enabled_v1';
 
 function downloadBlob(data: BlobPart, filename: string, mime: string) {
   const blob = new Blob([data], { type: mime });
@@ -280,7 +281,16 @@ export default function App() {
   const [selectedPresetId, setSelectedPresetId] = useState<string>(FACTORY_PRESETS[0].id);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('pads');
   const [selectedPairIndex, setSelectedPairIndex] = useState<number>(2); // Snare (In 4+5)
-  const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
+  const [audioEnabled, setAudioEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(AUDIO_ENABLED_STORAGE_KEY);
+      if (saved === 'false') return false;
+      if (saved === 'true') return true;
+    } catch {
+      // Ignore storage errors
+    }
+    return true;
+  });
   const [activeHit, setActiveHit] = useState<ActiveHit | null>(null);
   const [livePedalPosition, setLivePedalPosition] = useState<number>(24);
   const [lastRawAdc, setLastRawAdc] = useState<number | null>(null);
@@ -487,6 +497,14 @@ export default function App() {
       // Ignore quota errors
     }
   }, [showDockedMonitor]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUDIO_ENABLED_STORAGE_KEY, audioEnabled ? 'true' : 'false');
+    } catch {
+      // Ignore quota errors
+    }
+  }, [audioEnabled]);
 
   // Keep selectedPairIndex within valid range whenever active inputs count changes
   useEffect(() => {

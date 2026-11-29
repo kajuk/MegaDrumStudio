@@ -521,55 +521,50 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
                   }}
                   type="button"
                   onClick={() => onSelectPair(item.pairIdx)}
-                  className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors ${
+                  className={`w-full px-3 py-2 text-left space-y-0.5 transition-colors ${
                     selected
                       ? 'bg-blue-50/80 dark:bg-blue-950/40 text-slate-900 dark:text-white'
                       : 'hover:bg-slate-50 dark:hover:bg-[#141923] text-slate-700 dark:text-slate-300'
                   } ${item.leftPad.disabled ? 'opacity-50' : ''}`}
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-[3.75rem] text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
                         {item.jackText}
                       </span>
                       <span className="text-xs font-medium truncate">{item.title}</span>
                     </div>
-                    <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                      <span>{modeShort}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Ch {item.leftPad.midiChannel}</span>
-                      {item.syncState === 'modified' && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono text-amber-700 dark:text-amber-400 tabular-nums">
-                            {item.diffCount} diff
-                          </span>
-                        </>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isHit && (
+                        <span
+                          className="w-2 h-2 rounded-full bg-emerald-500"
+                          title={`Velocity ${activeHit?.velocity}`}
+                        />
                       )}
-                      {item.syncState === 'in_sync' && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-emerald-700 dark:text-emerald-400">Synced</span>
-                        </>
-                      )}
-                      {item.syncState === 'unknown' && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-sky-700/85 dark:text-sky-400/85">Unsynced</span>
-                        </>
-                      )}
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                        {noteChain}
+                      </span>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {isHit && (
-                      <span
-                        className="w-2 h-2 rounded-full bg-emerald-500"
-                        title={`Velocity ${activeHit?.velocity}`}
-                      />
-                    )}
-                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                      {noteChain}
-                    </span>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 truncate min-w-0">
+                      <span>{modeShort}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">Ch {item.leftPad.midiChannel}</span>
+                    </div>
+                    <div className="shrink-0 text-right tabular-nums">
+                      {item.syncState === 'modified' && (
+                        <span className="font-mono text-amber-700 dark:text-amber-400">
+                          {item.diffCount} diff
+                        </span>
+                      )}
+                      {item.syncState === 'in_sync' && (
+                        <span className="text-emerald-700 dark:text-emerald-400">Synced</span>
+                      )}
+                      {item.syncState === 'unknown' && (
+                        <span className="text-sky-700/85 dark:text-sky-400/85">Unsynced</span>
+                      )}
+                    </div>
                   </div>
                 </button>
               );
