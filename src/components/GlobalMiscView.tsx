@@ -6,6 +6,8 @@ import { AppThemeId, THEME_OPTIONS } from '../utils/theme';
 import { SliderParam } from './KitPadsView';
 import { ParamLabelRow, SectionSyncBanner, syncInputClass, syncLabelClass } from './SyncIndicator';
 import { CustomPadNamesManager } from './CustomPadNamesManager';
+import { MidiTransportOptionsPanel } from './MidiTransportOptionsPanel';
+import { MidiPortInfo, MidiTransportOptions } from '../hooks/useWebMidi';
 
 interface GlobalMiscViewProps {
   globalConfig: GlobalConfig;
@@ -14,6 +16,17 @@ interface GlobalMiscViewProps {
   customNames: string[];
   snapCustomNames?: (string | null)[];
   midiConnected: boolean;
+  canUseMidiControls: boolean;
+  inputs: MidiPortInfo[];
+  outputs: MidiPortInfo[];
+  selectedInputId: string;
+  selectedOutputId: string;
+  onSelectInput: (id: string) => void;
+  onSelectOutput: (id: string) => void;
+  onScanPorts: () => void;
+  transportOptions: MidiTransportOptions;
+  onUpdateTransportOptions: (patch: Partial<MidiTransportOptions>) => void;
+  onResetTransportOptions: () => void;
   chainId: number;
   version: string;
   mcuTypeId: number;
@@ -44,6 +57,17 @@ export const GlobalMiscView: React.FC<GlobalMiscViewProps> = ({
   customNames,
   snapCustomNames,
   midiConnected,
+  canUseMidiControls,
+  inputs,
+  outputs,
+  selectedInputId,
+  selectedOutputId,
+  onSelectInput,
+  onSelectOutput,
+  onScanPorts,
+  transportOptions,
+  onUpdateTransportOptions,
+  onResetTransportOptions,
   chainId,
   version,
   mcuTypeId,
@@ -462,6 +486,36 @@ export const GlobalMiscView: React.FC<GlobalMiscViewProps> = ({
             </div>
           </section>
         </div>
+
+        {/* Dedicated MIDI2 / MIDI Thru Port Routing & SysEx Transport Options */}
+        <section className="border border-[var(--md-border)] rounded-lg bg-[var(--md-panel)] p-5 space-y-4">
+          <div className="border-b border-[var(--md-border)] pb-3">
+            <h2 className="text-sm font-display font-semibold text-slate-900 dark:text-white">
+              MIDI2 / MIDI Thru Routing &amp; SysEx Transport Options
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Configure secondary MIDI2 ports, low-latency Software MIDI Thru forwarding, SysEx delay/timeout/retries, and Auto-Sync on Connect
+            </p>
+          </div>
+          <MidiTransportOptionsPanel
+            inputs={inputs}
+            outputs={outputs}
+            selectedInputId={selectedInputId}
+            selectedOutputId={selectedOutputId}
+            onSelectInput={onSelectInput}
+            onSelectOutput={onSelectOutput}
+            onScanPorts={onScanPorts}
+            midiConnected={midiConnected}
+            canUseMidiControls={canUseMidiControls}
+            transportOptions={transportOptions}
+            onUpdateTransportOptions={onUpdateTransportOptions}
+            onResetTransportOptions={onResetTransportOptions}
+            hardwareMidi2ForSysex={globalConfig.midi2ForSysex}
+            onToggleHardwareMidi2ForSysex={(enabled) =>
+              onUpdateGlobal({ midi2ForSysex: enabled })
+            }
+          />
+        </section>
 
         {/* Custom EEPROM Pad Names (SysEx 0x08) */}
         <section className="border border-[var(--md-border)] rounded-lg bg-[var(--md-panel)] p-5">

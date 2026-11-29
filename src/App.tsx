@@ -13,6 +13,7 @@ import {
 } from './components/ConnectionStatusPopup';
 import { MidiAlertModal } from './components/MidiAlertModal';
 import { CustomPadNamesModal } from './components/CustomPadNamesModal';
+import { MidiOptionsModal } from './components/MidiOptionsModal';
 import {
   CrossPadCopyModal,
   CrossPadCopyMode,
@@ -164,6 +165,8 @@ export default function App() {
   const [connectionPopup, setConnectionPopup] = useState<ConnectionPopupData | null>(null);
   const [alertModalOpen, setAlertModalOpen] = useState<boolean>(false);
   const [customNamesModalOpen, setCustomNamesModalOpen] = useState<boolean>(false);
+  const [midiOptionsModalOpen, setMidiOptionsModalOpen] = useState<boolean>(false);
+  const [autoSyncPromptOpen, setAutoSyncPromptOpen] = useState<boolean>(false);
   const [crossPadCopyModal, setCrossPadCopyModal] = useState<{
     open: boolean;
     mode: CrossPadCopyMode;
@@ -475,8 +478,6 @@ export default function App() {
     liveSendInFlightRef.current = true;
     inBatchRef.current = true;
     const res = await midi.runSysexQueue(tasks, {
-      maxRetries: 2,
-      timeoutMs: 650,
       abortOnFirstTimeout: true,
     });
     inBatchRef.current = false;
@@ -562,7 +563,13 @@ export default function App() {
     async (
       tasks: SysexTaskItem[],
       successMessage: (res: SysexBatchResult) => string,
-      options?: { maxRetries?: number; timeoutMs?: number; abortOnFirstTimeout?: boolean }
+      options?: {
+        maxRetries?: number;
+        timeoutMs?: number;
+        delayMs?: number;
+        verifyAfterSend?: boolean;
+        abortOnFirstTimeout?: boolean;
+      }
     ): Promise<SysexBatchResult> => {
       inBatchRef.current = true;
       const res = await midi.runSysexQueue(tasks, options);
@@ -588,6 +595,7 @@ export default function App() {
 
   const midiRef = useRef(midi);
   midiRef.current = midi;
+  const handleGetAllRef = useRef<() => Promise<void>>(async () => {});
 
   const handleDismissConnectionPopup = useCallback(() => {
     setConnectionPopup(null);
@@ -596,12 +604,14 @@ export default function App() {
   const handleDisconnectMidi = useCallback(() => {
     pendingIdentifyPopupRef.current = false;
     setConnectionPopup(null);
+    setAutoSyncPromptOpen(false);
     setDetectedHardware({ version: null, mcuTypeId: null });
     midiRef.current.disconnect();
   }, []);
 
   useEffect(() => {
     if (!midi.connected) {
+      setAutoSyncPromptOpen(false);
       setDetectedHardware({ version: null, mcuTypeId: null });
     }
   }, [midi.connected]);
@@ -643,7 +653,18 @@ export default function App() {
 
       const identifyConnectedMegaDrum = async () => {
         const currentMidi = midiRef.current;
+        const transport = currentMidi.transportOptions;
         const ch = configRef.current.chainId;
+
+        if (!transport.autoQueryHardwareOnConnect) {
+          if (transport.autoSyncOnConnect === 'auto') {
+            void handleGetAllRef.current();
+          } else if (transport.autoSyncOnConnect === 'prompt') {
+            setAutoSyncPromptOpen(true);
+          }
+          return;
+        }
+
         inBatchRef.current = true;
         const res = await currentMidi.runSysexQueue(
           [
@@ -665,8 +686,14 @@ export default function App() {
               expectedCmd: MD_SYSEX_CMD.CONFIG_COUNT,
               label: 'EEPROM Config Count',
             },
+            {
+              kind: 'request',
+              packet: buildRequestConfigCurrentSysex(ch),
+              expectedCmd: MD_SYSEX_CMD.CONFIG_CURRENT,
+              label: 'Active EEPROM Slot',
+            },
           ],
-          { maxRetries: 2, timeoutMs: 650, abortOnFirstTimeout: true }
+          { abortOnFirstTimeout: true }
         );
         inBatchRef.current = false;
 
@@ -684,7 +711,10 @@ export default function App() {
             } else if (decoded?.cmd === MD_SYSEX_CMD.MCU_TYPE) {
               mcuId = decoded.updated.mcuTypeId;
               updatedCfg = decoded.updated;
-            } else if (decoded?.cmd === MD_SYSEX_CMD.CONFIG_COUNT) {
+            } else if (
+              decoded?.cmd === MD_SYSEX_CMD.CONFIG_COUNT ||
+              decoded?.cmd === MD_SYSEX_CMD.CONFIG_CURRENT
+            ) {
               updatedCfg = decoded.updated;
             }
           }
@@ -703,6 +733,13 @@ export default function App() {
             chainId: ch,
             portsLabel,
           });
+
+          const latestSyncMode = latestMidi.transportOptions.autoSyncOnConnect;
+          if (latestSyncMode === 'auto') {
+            void handleGetAllRef.current();
+          } else if (latestSyncMode === 'prompt') {
+            setAutoSyncPromptOpen(true);
+          }
         } else {
           const errMsg =
             res.reason === 'timeout'
@@ -1441,12 +1478,15 @@ export default function App() {
       }
     }
 
+    setAutoSyncPromptOpen(false);
     const res = await executeQueue(
       tasks,
       (r) => `Get All complete: synced ${r.completed} blocks from MegaDrum`
     );
     if (res.ok) setSelectedPresetId('custom');
   }, [detectedHardware.mcuTypeId, executeQueue]);
+
+  handleGetAllRef.current = handleGetAllFromModule;
 
   const handleSendAllToModule = useCallback(async () => {
     const cfg = configRef.current;
@@ -2249,6 +2289,17 @@ export default function App() {
         onScanPorts={() => void midi.scanPorts({ userTriggered: true })}
         onConnectMidi={handleConnectMidi}
         onDisconnectMidi={handleDisconnectMidi}
+        onOpenMidiOptions={() => setMidiOptionsModalOpen(true)}
+        midi2Active={
+          (midi.transportOptions.useSeparateMidi2In && Boolean(midi.transportOptions.midi2InputId)) ||
+          (midi.transportOptions.useSeparateMidi2Out && Boolean(midi.transportOptions.midi2OutputId))
+        }
+        midiThruActive={
+          midi.transportOptions.midiThruEnabled &&
+          Boolean(midi.transportOptions.midiThruOutputId) &&
+          midi.transportOptions.midiThruOutputId !== midi.selectedOutputId
+        }
+        sysexDelayMs={midi.transportOptions.sysexDelayMs}
         onGetAll={handleGetAllFromModule}
         onSendAll={handleSendAllToModule}
         liveUpdates={liveUpdates}
@@ -2266,6 +2317,42 @@ export default function App() {
         effectiveTheme={effectiveTheme}
         onSelectTheme={setTheme}
       />
+
+      {autoSyncPromptOpen && midi.connectionPhase === 'connected' && (
+        <div
+          role="region"
+          aria-label="Auto-Sync on Connect prompt"
+          className="px-6 py-2 border-b border-blue-200 dark:border-blue-900/70 bg-blue-50/90 dark:bg-blue-950/40 flex flex-wrap items-center justify-between gap-3 text-xs shrink-0"
+        >
+          <span className="text-blue-900 dark:text-blue-100">
+            <strong>MegaDrum connected.</strong> Pull full configuration from the module now?
+            {syncTotals.modifiedFields > 0 && (
+              <span className="ml-1.5 text-amber-700 dark:text-amber-300">
+                ({syncTotals.modifiedFields} local change{syncTotals.modifiedFields === 1 ? '' : 's'} will be replaced)
+              </span>
+            )}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setAutoSyncPromptOpen(false);
+                void handleGetAllFromModule();
+              }}
+              className="px-2.5 py-1 rounded text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+            >
+              Get All Now
+            </button>
+            <button
+              type="button"
+              onClick={() => setAutoSyncPromptOpen(false)}
+              className="px-2.5 py-1 rounded text-xs font-medium border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] transition-colors"
+            >
+              Keep Local Edits
+            </button>
+          </div>
+        </div>
+      )}
 
       {activeTab === 'pads' && (
         <KitPadsView
@@ -2366,6 +2453,17 @@ export default function App() {
           customNames={config.customNames || []}
           snapCustomNames={moduleSnapshot.customNames}
           midiConnected={midi.connected}
+          canUseMidiControls={midi.supported && (midi.midiPermissionGranted || midi.connected)}
+          inputs={midi.inputs}
+          outputs={midi.outputs}
+          selectedInputId={midi.selectedInputId}
+          selectedOutputId={midi.selectedOutputId}
+          onSelectInput={midi.setSelectedInputId}
+          onSelectOutput={midi.setSelectedOutputId}
+          onScanPorts={() => void midi.scanPorts({ userTriggered: true })}
+          transportOptions={midi.transportOptions}
+          onUpdateTransportOptions={midi.updateTransportOptions}
+          onResetTransportOptions={midi.resetTransportOptions}
           chainId={config.chainId}
           version={
             midi.connected && detectedHardware.version
@@ -2526,6 +2624,27 @@ export default function App() {
         initialPadId={crossPadCopyModal.padId}
         initialMode={crossPadCopyModal.mode}
         onApplyCopy={handleCrossPadCopy}
+      />
+
+      <MidiOptionsModal
+        open={midiOptionsModalOpen}
+        onDismiss={() => setMidiOptionsModalOpen(false)}
+        inputs={midi.inputs}
+        outputs={midi.outputs}
+        selectedInputId={midi.selectedInputId}
+        selectedOutputId={midi.selectedOutputId}
+        onSelectInput={midi.setSelectedInputId}
+        onSelectOutput={midi.setSelectedOutputId}
+        onScanPorts={() => void midi.scanPorts({ userTriggered: true })}
+        midiConnected={midi.connected}
+        canUseMidiControls={midi.supported && (midi.midiPermissionGranted || midi.connected)}
+        transportOptions={midi.transportOptions}
+        onUpdateTransportOptions={midi.updateTransportOptions}
+        onResetTransportOptions={midi.resetTransportOptions}
+        hardwareMidi2ForSysex={config.global.midi2ForSysex}
+        onToggleHardwareMidi2ForSysex={(enabled) =>
+          handleUpdateGlobal({ midi2ForSysex: enabled })
+        }
       />
 
       {notice && (

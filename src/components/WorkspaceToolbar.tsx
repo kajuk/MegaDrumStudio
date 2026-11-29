@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Loader2,
   Play,
+  SlidersHorizontal,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -42,6 +43,10 @@ interface WorkspaceToolbarProps {
   onScanPorts: () => void;
   onConnectMidi: () => void;
   onDisconnectMidi: () => void;
+  onOpenMidiOptions?: () => void;
+  midi2Active?: boolean;
+  midiThruActive?: boolean;
+  sysexDelayMs?: number;
   onGetAll: () => void;
   onSendAll: () => void;
   liveUpdates: boolean;
@@ -80,6 +85,10 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
   onScanPorts,
   onConnectMidi,
   onDisconnectMidi,
+  onOpenMidiOptions,
+  midi2Active = false,
+  midiThruActive = false,
+  sysexDelayMs,
   onGetAll,
   onSendAll,
   liveUpdates,
@@ -281,6 +290,32 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
             >
               {midiConnected ? 'Disconnect' : 'Connect'}
             </button>
+
+            {onOpenMidiOptions && (
+              <button
+                type="button"
+                onClick={onOpenMidiOptions}
+                title={`MIDI2 / Thru Port Routing & SysEx Transport Options${
+                  sysexDelayMs !== undefined ? ` (${sysexDelayMs}ms delay)` : ''
+                }${midi2Active ? ' · MIDI2 active' : ''}${midiThruActive ? ' · Thru active' : ''}`}
+                className={`inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
+                  midi2Active || midiThruActive
+                    ? 'border-blue-500/70 bg-blue-50/70 dark:bg-blue-950/35 text-blue-700 dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-950/55'
+                    : 'border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden xl:inline">MIDI Options</span>
+                {(midi2Active || midiThruActive) && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      midiThruActive ? 'bg-emerald-500' : 'bg-blue-500'
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            )}
           </div>
 
           <span className="hidden sm:inline text-slate-300 dark:text-slate-700" aria-hidden="true">
