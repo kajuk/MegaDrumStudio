@@ -94,6 +94,8 @@ interface KitPadsViewProps {
   onTriggerPad: (padId: number, zone?: 'head' | 'rim' | 'bell') => void;
   onSendPairSysex: (pairIndex: number) => void;
   onRequestPairSysex: (pairIndex: number) => void;
+  onGetAllPadsSysex?: () => void;
+  onSendAllPadsSysex?: () => void;
   onOpenCustomNamesManager?: () => void;
   onOpenCrossPadCopy?: (opts?: { mode?: 'pair' | 'input'; pairIndex?: number; padId?: number }) => void;
   onToggleAutoSelectOnHit?: () => void;
@@ -174,6 +176,8 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
   onTriggerPad,
   onSendPairSysex,
   onRequestPairSysex,
+  onGetAllPadsSysex,
+  onSendAllPadsSysex,
   onOpenCustomNamesManager,
   onOpenCrossPadCopy,
   onToggleAutoSelectOnHit,
@@ -301,6 +305,19 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
     });
   }, [pads, thirdZones, positionals, syncSnapshot, pairCount, categoryFilter, search, currentConfigView, formatNote]);
 
+  const totalModifiedPairs = useMemo(() => {
+    let count = 0;
+    for (let p = 0; p < pairCount; p++) {
+      const sum = getPairSyncSummary(
+        p,
+        currentConfigView as Parameters<typeof getPairSyncSummary>[1],
+        syncSnapshot
+      );
+      if (sum.state === 'modified') count++;
+    }
+    return count;
+  }, [pairCount, currentConfigView, syncSnapshot]);
+
   const isKick = selectedPairIndex === 0;
   const leftPad = isKick ? pads[0] : pads[selectedPairIndex * 2 - 1] || pads[0];
   const rightPad = isKick ? undefined : pads[selectedPairIndex * 2];
@@ -363,14 +380,47 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
         onDownloadCsv={(content, filename, notice) =>
           onDownloadTextFile?.(content, filename, notice)
         }
+        onGetAllPadsSysex={onGetAllPadsSysex}
+        onSendAllPadsSysex={onSendAllPadsSysex}
       />
     );
   }
 
   return (
     <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
-      {/* Left Sidebar: Kick + Paired Drums & Cymbals */}
+      {/* Left Sidebar: Kick + Paired Pads & Cymbals */}
       <aside className="w-full lg:w-76 border-b lg:border-b-0 lg:border-r border-[var(--md-border)] bg-[var(--md-header)] flex flex-col shrink-0 max-h-72 lg:max-h-none">
+        <div className="px-3 py-2.5 border-b border-[var(--md-border)] flex items-center justify-between gap-2">
+          <h2 className="text-xs font-display font-semibold text-slate-900 dark:text-white truncate">
+            Pads &amp; Cymbals
+            <span className="ml-1 font-mono font-normal text-[11px] text-slate-400 tabular-nums">
+              ({Math.min(pads.length, Math.max(17, maxInputs - 1))})
+            </span>
+          </h2>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={onGetAllPadsSysex}
+              title="Query MegaDrum's active input count and fetch all existing pads, cymbals, 3rd zones & positional settings"
+              className="px-2 py-1 text-[11px] font-medium rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] whitespace-nowrap transition-colors"
+            >
+              Get All
+            </button>
+            <button
+              type="button"
+              onClick={onSendAllPadsSysex}
+              title="Send all active pads, cymbals, 3rd zones & positional settings to MegaDrum"
+              className={`px-2 py-1 text-[11px] font-medium rounded whitespace-nowrap tabular-nums transition-colors ${
+                totalModifiedPairs > 0
+                  ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                  : 'bg-blue-600 hover:bg-blue-700 text-white'
+              }`}
+            >
+              {totalModifiedPairs > 0 ? `Send (${totalModifiedPairs})` : 'Send All'}
+            </button>
+          </div>
+        </div>
+
         <div className="p-3 border-b border-[var(--md-border)] space-y-2.5">
           {/* Obvious, non-intrusive Pair Editor vs All-Inputs Overview switcher */}
           <div className="grid grid-cols-2 gap-1 p-0.5 bg-[var(--md-toolbar)] rounded-md border border-[var(--md-border)]">
@@ -405,18 +455,25 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
           </div>
 
           <div className="flex items-center gap-1 p-0.5 bg-[var(--md-toolbar)] rounded-md">
-            {(['all', 'drums', 'cymbals', 'aux'] as InputCategory[]).map((cat) => (
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'drums', label: 'Pads' },
+                { id: 'cymbals', label: 'Cymbals' },
+                { id: 'aux', label: 'Aux' },
+              ] as { id: InputCategory; label: string }[]
+            ).map((cat) => (
               <button
-                key={cat}
+                key={cat.id}
                 type="button"
-                onClick={() => setCategoryFilter(cat)}
-                className={`flex-1 py-1 text-[11px] font-medium rounded capitalize transition-colors whitespace-nowrap ${
-                  categoryFilter === cat
+                onClick={() => setCategoryFilter(cat.id)}
+                className={`flex-1 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                  categoryFilter === cat.id
                     ? 'bg-white dark:bg-[#1E2533] text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
-                {cat}
+                {cat.label}
               </button>
             ))}
           </div>

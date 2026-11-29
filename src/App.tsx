@@ -2128,6 +2128,217 @@ export default function App() {
     [detectedHardware.mcuTypeId, executeQueue]
   );
 
+  const handleGetAllPadsSysex = useCallback(async () => {
+    const ch = configRef.current.chainId;
+
+    // Phase 1: Query MCU Type & Global Misc FIRST to learn MegaDrum's true active input count & MCU
+    const phase1Tasks: SysexTaskItem[] = [
+      {
+        kind: 'request',
+        packet: buildRequestMcuSysex(ch),
+        expectedCmd: MD_SYSEX_CMD.MCU_TYPE,
+        label: 'MCU Type',
+      },
+      {
+        kind: 'request',
+        packet: buildRequestGlobalMiscSysex(ch),
+        expectedCmd: MD_SYSEX_CMD.GLOBAL_MISC,
+        label: 'Global Misc',
+      },
+    ];
+
+    inBatchRef.current = true;
+    const phase1Res = await midi.runSysexQueue(phase1Tasks, {
+      abortOnFirstTimeout: true,
+      keepWorkingOnComplete: true,
+    });
+    inBatchRef.current = false;
+
+    if (!phase1Res.ok) {
+      const errMsg =
+        phase1Res.reason === 'midi_not_open'
+          ? 'MIDI ports are NOT open. Click Connect MIDI and select your MegaDrum In/Out ports.'
+          : phase1Res.reason === 'timeout'
+          ? `No SysEx response from MegaDrum for "${phase1Res.failedLabel || 'Global Misc'}". Check USB cable, MIDI In/Out ports, and Chain ID.`
+          : `SysEx operation stopped (${phase1Res.completed}/${phase1Res.total} completed).`;
+      showNotice(errMsg, true);
+      return;
+    }
+
+    let discoveredCfg = configRef.current;
+    for (const pkt of phase1Res.responses) {
+      const decoded = applyIncomingSysexPacket(pkt, discoveredCfg);
+      if (decoded) {
+        discoveredCfg = decoded.updated;
+      }
+    }
+
+    const effectiveMaxInputs = Math.max(
+      18,
+      Math.min(56, discoveredCfg.global.maxInputs - (discoveredCfg.global.maxInputs % 2))
+    );
+    discoveredCfg = {
+      ...discoveredCfg,
+      global: {
+        ...discoveredCfg.global,
+        maxInputs: effectiveMaxInputs,
+      },
+    };
+    const effectiveMcu = discoveredCfg.mcuTypeId;
+
+    configRef.current = discoveredCfg;
+    skipHistoryRef.current = true;
+    setConfig(discoveredCfg);
+    if (effectiveMcu > 0) {
+      setDetectedHardware((prev) => ({ ...prev, mcuTypeId: effectiveMcu }));
+    }
+    setModuleSnapshot((prevSnap) =>
+      pruneSnapshotToHardware(prevSnap, discoveredCfg, effectiveMcu)
+    );
+    const maxPairIdx = Math.max(0, Math.floor(effectiveMaxInputs / 2) - 1);
+    setSelectedPairIndex((prev) => (prev > maxPairIdx ? maxPairIdx : prev));
+
+    // Phase 2: Fetch ONLY existing pads/cymbals, supported positional channels, and 3rd zones
+    const padCount = Math.min(discoveredCfg.pads.length, Math.max(17, effectiveMaxInputs - 1));
+    const phase2Tasks: SysexTaskItem[] = [];
+    for (let i = 0; i < padCount; i++) {
+      phase2Tasks.push({
+        kind: 'request',
+        packet: buildRequestPadSysex(i, ch),
+        expectedCmd: MD_SYSEX_CMD.PAD,
+        expectedId: i + 1,
+        label: `Input ${i + 1}`,
+      });
+      const posId = getSysexPosIdForInput(i, effectiveMcu);
+      if (posId !== null) {
+        phase2Tasks.push({
+          kind: 'request',
+          packet: buildRequestPosSysex(posId, ch),
+          expectedCmd: MD_SYSEX_CMD.POS,
+          expectedId: posId,
+          label: `Positional ${i + 1}`,
+        });
+      }
+      if ((i & 1) > 0) {
+        const zIdx = (i - 1) / 2;
+        phase2Tasks.push({
+          kind: 'request',
+          packet: buildRequest3rdSysex(zIdx, ch),
+          expectedCmd: MD_SYSEX_CMD.THIRD_ZONE,
+          expectedId: zIdx,
+          label: `3rd Zone (Pair ${zIdx + 1})`,
+        });
+      }
+    }
+
+    const res = await executeQueue(
+      phase2Tasks,
+      (r) =>
+        `Synced all ${padCount} pads & cymbals (${effectiveMaxInputs} inputs, ${phase1Res.completed + r.completed} blocks) from MegaDrum`
+    );
+    if (res.ok) setSelectedPresetId('custom');
+  }, [executeQueue, midi, showNotice]);
+
+  const handleSendAllPadsSysex = useCallback(async () => {
+    const cfg = configRef.current;
+    const ch = cfg.chainId;
+
+    // Phase 1: Probe MegaDrum's current active input count & MCU (read-only, preserving local edits)
+    // so we never send inputs or positional IDs that don't exist on the connected module
+    const phase1Tasks: SysexTaskItem[] = [
+      {
+        kind: 'request',
+        packet: buildRequestMcuSysex(ch),
+        expectedCmd: MD_SYSEX_CMD.MCU_TYPE,
+        label: 'Check MCU Type',
+      },
+      {
+        kind: 'request',
+        packet: buildRequestGlobalMiscSysex(ch),
+        expectedCmd: MD_SYSEX_CMD.GLOBAL_MISC,
+        label: 'Check Active Inputs',
+      },
+    ];
+
+    liveSendInFlightRef.current = true;
+    inBatchRef.current = true;
+    const phase1Res = await midi.runSysexQueue(phase1Tasks, {
+      abortOnFirstTimeout: true,
+      keepWorkingOnComplete: true,
+    });
+    inBatchRef.current = false;
+    liveSendInFlightRef.current = false;
+
+    if (!phase1Res.ok) {
+      const errMsg =
+        phase1Res.reason === 'midi_not_open'
+          ? 'MIDI ports are NOT open. Click Connect MIDI and select your MegaDrum In/Out ports.'
+          : phase1Res.reason === 'timeout'
+          ? `No SysEx response from MegaDrum for "${phase1Res.failedLabel || 'Global Misc'}". Check USB cable, MIDI In/Out ports, and Chain ID.`
+          : `SysEx operation stopped (${phase1Res.completed}/${phase1Res.total} completed).`;
+      showNotice(errMsg, true);
+      return;
+    }
+
+    let hwProbe = cfg;
+    for (const pkt of phase1Res.responses) {
+      const decoded = applyIncomingSysexPacket(pkt, hwProbe);
+      if (decoded) {
+        hwProbe = decoded.updated;
+      }
+    }
+
+    const hwMaxInputs = Math.max(
+      18,
+      Math.min(56, hwProbe.global.maxInputs - (hwProbe.global.maxInputs % 2))
+    );
+    const hwMcu = hwProbe.mcuTypeId > 0 ? hwProbe.mcuTypeId : detectedHardware.mcuTypeId ?? cfg.mcuTypeId;
+    const sendMaxInputs = Math.min(cfg.global.maxInputs, hwMaxInputs);
+    const padCount = Math.min(cfg.pads.length, Math.max(17, sendMaxInputs - 1));
+
+    const tasks: SysexTaskItem[] = [];
+    for (let i = 0; i < padCount; i++) {
+      tasks.push({
+        kind: 'send',
+        packet: encodePadSysex(cfg.pads[i], ch),
+        verifyRequest: buildRequestPadSysex(i, ch),
+        expectedCmd: MD_SYSEX_CMD.PAD,
+        expectedId: i + 1,
+        label: `Input ${i + 1}`,
+      });
+      const posId = getSysexPosIdForInput(i, hwMcu);
+      if (posId !== null && cfg.positionals[i]) {
+        tasks.push({
+          kind: 'send',
+          packet: encodePositionalSysex(cfg.positionals[i], posId, ch),
+          verifyRequest: buildRequestPosSysex(posId, ch),
+          expectedCmd: MD_SYSEX_CMD.POS,
+          expectedId: posId,
+          label: `Positional ${i + 1}`,
+        });
+      }
+      if ((i & 1) > 0) {
+        const zIdx = (i - 1) / 2;
+        if (cfg.thirdZones[zIdx]) {
+          tasks.push({
+            kind: 'send',
+            packet: encode3rdSysex(cfg.thirdZones[zIdx], ch),
+            verifyRequest: buildRequest3rdSysex(zIdx, ch),
+            expectedCmd: MD_SYSEX_CMD.THIRD_ZONE,
+            expectedId: zIdx,
+            label: `3rd Zone (Pair ${zIdx + 1})`,
+          });
+        }
+      }
+    }
+
+    await executeQueue(tasks, (r) =>
+      hwMaxInputs < cfg.global.maxInputs
+        ? `Sent & verified ${padCount} pads & cymbals (${r.completed} blocks; MegaDrum is set to ${hwMaxInputs} inputs — send Global Misc to change input count)`
+        : `Sent & verified all ${padCount} pads & cymbals (${r.completed} blocks) on MegaDrum`
+    );
+  }, [detectedHardware.mcuTypeId, executeQueue, midi, showNotice]);
+
   const handleRequestPedalSysex = useCallback(async () => {
     const ch = configRef.current.chainId;
     await executeQueue(
@@ -3081,6 +3292,8 @@ export default function App() {
           onTriggerPad={handleTriggerPad}
           onSendPairSysex={handleSendPairSysex}
           onRequestPairSysex={handleRequestPairSysex}
+          onGetAllPadsSysex={handleGetAllPadsSysex}
+          onSendAllPadsSysex={handleSendAllPadsSysex}
           onOpenCustomNamesManager={() => setCustomNamesModalOpen(true)}
           onOpenCrossPadCopy={(opts) =>
             setCrossPadCopyModal({

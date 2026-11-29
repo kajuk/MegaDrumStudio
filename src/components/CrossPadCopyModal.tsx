@@ -484,7 +484,13 @@ export const CrossPadCopyModal: React.FC<CrossPadCopyModalProps> = ({
                         onClick={() => selectPairsByCategory(cat)}
                         className="px-2 py-0.5 rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-600 dark:text-slate-300 hover:bg-[var(--md-hover)] capitalize"
                       >
-                        {cat === 'all' ? 'Select All' : cat === 'none' ? 'Clear' : cat}
+                        {cat === 'all'
+                          ? 'Select All'
+                          : cat === 'none'
+                          ? 'Clear'
+                          : cat === 'drums'
+                          ? 'Pads'
+                          : cat}
                       </button>
                     ))}
                   </>
@@ -495,7 +501,7 @@ export const CrossPadCopyModal: React.FC<CrossPadCopyModalProps> = ({
                         { id: 'all', label: 'All' },
                         { id: 'heads', label: 'Head/Bow' },
                         { id: 'rims', label: 'Rim/Edge' },
-                        { id: 'drums', label: 'Drums' },
+                        { id: 'drums', label: 'Pads' },
                         { id: 'cymbals', label: 'Cymbals' },
                         { id: 'none', label: 'Clear' },
                       ] as const

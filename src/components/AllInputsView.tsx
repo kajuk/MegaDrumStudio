@@ -50,6 +50,8 @@ interface AllInputsViewProps {
   onJumpToPair: (pairIdx: number) => void;
   onSwitchToPairEditor: () => void;
   onDownloadCsv: (content: string, filename: string, notice: string) => void;
+  onGetAllPadsSysex?: () => void;
+  onSendAllPadsSysex?: () => void;
 }
 
 export const AllInputsView: React.FC<AllInputsViewProps> = ({
@@ -70,6 +72,8 @@ export const AllInputsView: React.FC<AllInputsViewProps> = ({
   onJumpToPair,
   onSwitchToPairEditor,
   onDownloadCsv,
+  onGetAllPadsSysex,
+  onSendAllPadsSysex,
 }) => {
   const { formatNote } = useNoteMap();
   const [columnPreset, setColumnPreset] = useState<ColumnPreset>('core');
@@ -337,6 +341,31 @@ export const AllInputsView: React.FC<AllInputsViewProps> = ({
             <Download className="w-3.5 h-3.5" />
             Export CSV
           </button>
+
+          {onGetAllPadsSysex && (
+            <button
+              type="button"
+              onClick={onGetAllPadsSysex}
+              title="Query MegaDrum's active input count and fetch all existing pads, cymbals, 3rd zones & positional settings"
+              className="px-2.5 py-1 text-xs font-medium rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] transition-colors whitespace-nowrap"
+            >
+              Get All
+            </button>
+          )}
+          {onSendAllPadsSysex && (
+            <button
+              type="button"
+              onClick={onSendAllPadsSysex}
+              title="Send all active pads, cymbals, 3rd zones & positional settings to MegaDrum"
+              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap tabular-nums ${
+                counts.modified > 0
+                  ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                  : 'bg-blue-600 hover:bg-blue-700 text-white'
+              }`}
+            >
+              {counts.modified > 0 ? `Send (${counts.modified})` : 'Send All'}
+            </button>
+          )}
         </div>
       </div>
 
