@@ -7,6 +7,7 @@ import {
   Download,
   FolderOpen,
   Loader2,
+  Music,
   Play,
   SlidersHorizontal,
   Volume2,
@@ -17,6 +18,7 @@ import {
   MidiPermissionState,
   MidiPortInfo,
 } from '../hooks/useWebMidi';
+import { useNoteMap } from '../contexts/NoteMapContext';
 import { FACTORY_PRESETS } from '../data/presets';
 import { SysexStatusState } from '../types/megadrum';
 import { AppThemeId } from '../utils/theme';
@@ -107,6 +109,7 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
   onSelectTheme,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const { activePreset, customOverrideCount, openNoteMapModal } = useNoteMap();
   const isBusy = sysexStatus.code === 'working';
   const canUseMidiControls = midiSupported && (midiPermissionGranted || midiConnected);
 
@@ -512,6 +515,21 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
           >
             <Download className="w-3.5 h-3.5" />
             .syx
+          </button>
+
+          <button
+            type="button"
+            onClick={openNoteMapModal}
+            title={`VST Drum Note Map: ${activePreset.name}${
+              customOverrideCount > 0 ? ` (${customOverrideCount} custom overrides)` : ''
+            } — Applies across Pads, Pedal & MIDI Log`}
+            className="w-[74px] inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-[var(--md-control)] border border-[var(--md-border-strong)] rounded hover:bg-[var(--md-hover)] transition-colors whitespace-nowrap shrink-0"
+          >
+            <Music className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+            <span className="truncate">
+              {activePreset.shortName}
+              {customOverrideCount > 0 ? '*' : ''}
+            </span>
           </button>
 
           <button

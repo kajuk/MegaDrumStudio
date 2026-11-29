@@ -1,10 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, Crosshair, Eye, EyeOff, RotateCcw, Search, Tag, Zap } from 'lucide-react';
+import {
+  Activity,
+  Copy,
+  Crosshair,
+  Eye,
+  EyeOff,
+  RotateCcw,
+  Search,
+  Tag,
+  Zap,
+} from 'lucide-react';
 import {
   ActiveHit,
   CurveConfig,
   FieldSyncInfo,
-  formatMidiNote,
   getMaxCustomPadNames,
   getPadDisplayName,
   getPairZoneMode,
@@ -12,6 +21,8 @@ import {
   MD_CURVES_LIST,
   MD_CUSTOM_PADS_NAMES_LIST,
   MD_PADS_NAMES_LIST,
+  MegaDrumConfig,
+  MidiEventLog,
   ModuleSyncSnapshot,
   PAD_DYN_TIME_VALUES,
   PAD_FUNCTION_LABELS,
@@ -21,12 +32,14 @@ import {
   ThirdZoneConfig,
   ZoneMode,
 } from '../types/megadrum';
+import { useNoteMap } from '../contexts/NoteMapContext';
 import {
   getFieldSync,
   getPadSyncSummary,
   getPairSyncSummary,
   getThirdZoneSyncSummary,
 } from '../utils/syncStatus';
+import { DockedMidiMonitor } from './DockedMidiMonitor';
 import { KitVisualizer } from './KitVisualizer';
 import { MidiNoteSelect } from './MidiNoteSelect';
 import {
@@ -44,6 +57,7 @@ export interface LastTriggeredInputInfo {
 }
 
 interface KitPadsViewProps {
+  fullConfig: MegaDrumConfig;
   pads: PadConfig[];
   thirdZones: ThirdZoneConfig[];
   positionals: PositionalConfig[];
@@ -59,6 +73,9 @@ interface KitPadsViewProps {
   autoSelectOnHit: boolean;
   sendTriggeredIn: boolean;
   midiConnected: boolean;
+  midiLogs: MidiEventLog[];
+  livePedalPosition: number;
+  showDockedMonitor: boolean;
   lastTriggeredInput: LastTriggeredInputInfo | null;
   onSelectPair: (pairIdx: number) => void;
   onUpdatePad: (padId: number, patch: Partial<PadConfig>) => void;
@@ -74,6 +91,10 @@ interface KitPadsViewProps {
   onOpenCrossPadCopy?: (opts?: { mode?: 'pair' | 'input'; pairIndex?: number; padId?: number }) => void;
   onToggleAutoSelectOnHit?: () => void;
   onEnableSendTriggeredIn?: () => void;
+  onToggleDockedMonitor: () => void;
+  onClearMidiLogs: () => void;
+  onOpenFullMidiLog: () => void;
+  onSimulatePositionalHit: (cc16Value: number) => void;
 }
 
 const ZONE_TEMPLATES: {
@@ -109,6 +130,7 @@ const ZONE_TEMPLATES: {
 ];
 
 export const KitPadsView: React.FC<KitPadsViewProps> = ({
+  fullConfig,
   pads,
   thirdZones,
   positionals,
@@ -124,6 +146,9 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
   autoSelectOnHit,
   sendTriggeredIn,
   midiConnected,
+  midiLogs,
+  livePedalPosition,
+  showDockedMonitor,
   lastTriggeredInput,
   onSelectPair,
   onUpdatePad,
@@ -139,7 +164,12 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
   onOpenCrossPadCopy,
   onToggleAutoSelectOnHit,
   onEnableSendTriggeredIn,
+  onToggleDockedMonitor,
+  onClearMidiLogs,
+  onOpenFullMidiLog,
+  onSimulatePositionalHit,
 }) => {
+  const { formatNote } = useNoteMap();
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<InputCategory>('all');
   const [showKitMap, setShowKitMap] = useState(true);
@@ -230,10 +260,10 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
         item.jackText.toLowerCase().includes(q) ||
         String(item.leftPad.note).includes(q) ||
         String(item.rightPad?.note ?? '').includes(q) ||
-        formatMidiNote(item.leftPad.note).label.toLowerCase().includes(q)
+        formatNote(item.leftPad.note).label.toLowerCase().includes(q)
       );
     });
-  }, [pads, thirdZones, positionals, syncSnapshot, pairCount, categoryFilter, search, currentConfigView]);
+  }, [pads, thirdZones, positionals, syncSnapshot, pairCount, categoryFilter, search, currentConfigView, formatNote]);
 
   const isKick = selectedPairIndex === 0;
   const leftPad = isKick ? pads[0] : pads[selectedPairIndex * 2 - 1] || pads[0];
@@ -400,24 +430,143 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
 
       {/* Main Content Area */}
       <main className="flex-1 overflow-y-auto scrollbar-stable p-5 lg:p-6 space-y-5">
-        {/* Header & Actions */}
-        <div className="space-y-3">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-3">
-              <h1 className="text-lg font-display font-semibold text-slate-900 dark:text-white truncate min-w-0">
-                {isKick
-                  ? `Input 01 — ${leftPad.name}`
-                  : `Pair ${String(selectedPairIndex).padStart(2, '0')} (In ${leftPad.id} + In ${rightPad?.id ?? leftPad.id + 1}) — ${leftPad.name.replace(/\s+(Head|Bow)$/i, '')}`}
-              </h1>
+        {/* Header & Actions (2-tier zero-shift layout) */}
+        <div className="space-y-2.5">
+          {(() => {
+            const canAuditionRim = Boolean(
+              !isKick && rightPad && currentMode !== 'single' && !rightPad.disabled
+            );
+            const canAuditionBell = Boolean(!isKick && thirdZone && !thirdZone.disabled);
 
-              {(() => {
-                const canAuditionRim = Boolean(
-                  !isKick && rightPad && currentMode !== 'single' && !rightPad.disabled
-                );
-                const canAuditionBell = Boolean(!isKick && thirdZone && !thirdZone.disabled);
+            return (
+              <>
+                {/* Tier 1: Pair Identity + Primary Pair Hardware Actions */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-3">
+                    <h1 className="text-lg font-display font-semibold text-slate-900 dark:text-white truncate min-w-0">
+                      {isKick
+                        ? `Input 01 — ${leftPad.name}`
+                        : `Pair ${String(selectedPairIndex).padStart(2, '0')} (In ${leftPad.id} + In ${rightPad?.id ?? leftPad.id + 1}) — ${leftPad.name.replace(/\s+(Head|Bow)$/i, '')}`}
+                    </h1>
 
-                return (
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onOpenCrossPadCopy && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenCrossPadCopy({
+                              mode: isKick ? 'input' : 'pair',
+                              pairIndex: selectedPairIndex,
+                              padId: leftPad.id,
+                            })
+                          }
+                          title="Copy this pad/pair settings or individual blocks to other inputs"
+                          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <Copy className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                          Copy To...
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => onRequestPairSysex(selectedPairIndex)}
+                        className="inline-flex items-center justify-center w-[84px] px-2.5 py-1.5 text-xs font-medium rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] transition-colors whitespace-nowrap shrink-0"
+                      >
+                        {isKick ? 'Get Input' : 'Get Pair'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onSendPairSysex(selectedPairIndex)}
+                        className={`inline-flex items-center justify-center w-[114px] px-2.5 py-1.5 text-xs font-semibold rounded text-white transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                          pairSyncSummary.state === 'modified'
+                            ? 'bg-amber-600 hover:bg-amber-700'
+                            : 'bg-blue-600 hover:bg-blue-700'
+                        }`}
+                      >
+                        {pairSyncSummary.state === 'modified'
+                          ? `${isKick ? 'Send Input' : 'Send Pair'} (${pairSyncSummary.diffCount})`
+                          : isKick
+                          ? 'Send Input'
+                          : 'Send Pair'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onResetPair(selectedPairIndex)}
+                        title="Reset pair to factory defaults"
+                        className="p-1.5 rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors shrink-0"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 min-h-5">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate min-w-0">
+                      {isKick
+                        ? `LCD: ${getPadDisplayName(leftPad, customNames)} · Channel ${leftPad.midiChannel} · Note #${leftPad.note} (${formatNote(leftPad.note).label})`
+                        : `${currentTemplateMeta.label} · LCD: ${getPadDisplayName(leftPad, customNames)} · Ch ${leftPad.midiChannel} · Head/Bow #${leftPad.note} · Rim/Edge #${rightPad?.note ?? 0}${
+                            thirdZone && !thirdZone.disabled ? ` · Bell #${thirdZone.note}` : ''
+                          }`}
+                    </p>
+                    <SectionSyncBanner
+                      state={pairSyncSummary.state}
+                      diffCount={pairSyncSummary.diffCount}
+                      unknownLabel={
+                        isKick
+                          ? 'Sync unknown · Click Get Input to read from MegaDrum'
+                          : 'Sync unknown · Click Get Pair to read from MegaDrum'
+                      }
+                      onRevert={
+                        snapLeftPad ? () => onRevertPairToModule(selectedPairIndex) : undefined
+                      }
+                    />
+                  </div>
+                </div>
+
+                {/* Tier 2: Compact Tuning & Zone Audition Bar (fixed slots — zero horizontal shift across pads) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-[var(--md-border)] bg-[var(--md-panel)]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowKitMap((v) => !v)}
+                      aria-pressed={showKitMap}
+                      title={showKitMap ? 'Hide interactive Kit Map' : 'Show interactive Kit Map'}
+                      className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
+                        showKitMap
+                          ? 'border-blue-500/50 bg-blue-50/80 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                          : 'border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-600 dark:text-slate-300 hover:bg-[var(--md-hover)]'
+                      }`}
+                    >
+                      {showKitMap ? (
+                        <Eye className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      Kit Map
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onToggleDockedMonitor}
+                      aria-pressed={showDockedMonitor}
+                      title={
+                        showDockedMonitor
+                          ? 'Hide docked Live MIDI & Positional Monitor'
+                          : 'Dock Live MIDI & Positional Monitor side-by-side while tuning'
+                      }
+                      className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
+                        showDockedMonitor
+                          ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
+                          : 'border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-600 dark:text-slate-300 hover:bg-[var(--md-hover)]'
+                      }`}
+                    >
+                      <Activity className="w-3.5 h-3.5 shrink-0" />
+                      Live Monitor
+                    </button>
+
                     {onToggleAutoSelectOnHit && (
                       <button
                         type="button"
@@ -428,184 +577,110 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
                             ? 'Auto-Select on Hit is ON — striking a pad jumps the editor to that input'
                             : 'Enable Auto-Select on Hit to jump to struck pads automatically'
                         }
-                        className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap ${
+                        className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
                           autoSelectOnHit
                             ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'
-                            : 'border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)]'
+                            : 'border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-600 dark:text-slate-300 hover:bg-[var(--md-hover)]'
                         }`}
                       >
                         <Crosshair className="w-3.5 h-3.5 shrink-0" />
                         Auto-Select
                       </button>
                     )}
+                  </div>
 
-                    {onOpenCrossPadCopy && (
+                  {/* Segmented Zone Audition Control */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="hidden sm:inline text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Audition
+                    </span>
+                    <div
+                      role="group"
+                      aria-label="Audition pad zones"
+                      className="inline-flex items-center rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] divide-x divide-[var(--md-border-strong)] overflow-hidden shrink-0"
+                    >
                       <button
                         type="button"
-                        onClick={() =>
-                          onOpenCrossPadCopy({
-                            mode: isKick ? 'input' : 'pair',
-                            pairIndex: selectedPairIndex,
-                            padId: leftPad.id,
-                          })
-                        }
-                        title="Copy this pad/pair settings or individual blocks to other inputs"
-                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] transition-colors whitespace-nowrap"
+                        onClick={() => onTriggerPad(leftPad.id, 'head')}
+                        title={isKick ? 'Audition Kick (Input 01)' : 'Audition Head / Bow zone'}
+                        className="inline-flex items-center justify-center gap-1 w-[68px] py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] transition-colors whitespace-nowrap"
                       >
-                        <Copy className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-                        Copy To...
+                        <Zap className="w-3 h-3 text-amber-500 shrink-0" />
+                        Head
                       </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => setShowKitMap((v) => !v)}
-                      className="inline-flex items-center justify-center gap-1.5 w-[116px] px-2.5 py-1.5 text-xs font-medium rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] transition-colors whitespace-nowrap"
-                    >
-                      {showKitMap ? (
-                        <EyeOff className="w-3.5 h-3.5 shrink-0" />
-                      ) : (
-                        <Eye className="w-3.5 h-3.5 shrink-0" />
-                      )}
-                      {showKitMap ? 'Hide Kit Map' : 'Show Kit Map'}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onRequestPairSysex(selectedPairIndex)}
-                      className="inline-flex items-center justify-center w-[82px] px-2.5 py-1.5 text-xs font-medium rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] transition-colors whitespace-nowrap"
-                    >
-                      {isKick ? 'Get Input' : 'Get Pair'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onSendPairSysex(selectedPairIndex)}
-                      className={`inline-flex items-center justify-center w-[108px] px-2.5 py-1.5 text-xs font-semibold rounded text-white transition-colors whitespace-nowrap tabular-nums ${
-                        pairSyncSummary.state === 'modified'
-                          ? 'bg-amber-600 hover:bg-amber-700'
-                          : 'bg-blue-600 hover:bg-blue-700'
-                      }`}
-                    >
-                      {pairSyncSummary.state === 'modified'
-                        ? `${isKick ? 'Send Input' : 'Send Pair'} (${pairSyncSummary.diffCount})`
-                        : isKick
-                        ? 'Send Input'
-                        : 'Send Pair'}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onTriggerPad(leftPad.id, 'head')}
-                      className="inline-flex items-center justify-center gap-1.5 w-[108px] px-2.5 py-1.5 text-xs font-medium rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] transition-colors whitespace-nowrap"
-                    >
-                      <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                      {isKick ? 'Audition' : 'Head/Bow'}
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={!canAuditionRim}
-                      onClick={() => rightPad && onTriggerPad(rightPad.id, 'rim')}
-                      title={
-                        canAuditionRim
-                          ? 'Audition Rim / Edge zone'
-                          : isKick
-                          ? 'Rim/Edge is not available on single Kick input'
-                          : 'Switch pad to a Dual or 3-Way mode to audition Rim/Edge'
-                      }
-                      className="px-2.5 py-1.5 text-xs font-medium rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-[var(--md-control)] transition-colors whitespace-nowrap"
-                    >
-                      Rim/Edge
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={!canAuditionBell}
-                      onClick={() => onTriggerPad(leftPad.id, 'bell')}
-                      title={
-                        canAuditionBell
-                          ? 'Audition 3rd Zone (Bell)'
-                          : isKick
-                          ? '3rd Zone (Bell) is not available on single Kick input'
-                          : 'Enable 3rd Zone below to audition Bell'
-                      }
-                      className="px-2.5 py-1.5 text-xs font-medium rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-[var(--md-control)] transition-colors whitespace-nowrap"
-                    >
-                      Bell (3rd)
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onResetPair(selectedPairIndex)}
-                      title="Reset pair to factory defaults"
-                      className="p-1.5 rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                    </button>
+                      <button
+                        type="button"
+                        disabled={!canAuditionRim}
+                        onClick={() => rightPad && onTriggerPad(rightPad.id, 'rim')}
+                        title={
+                          canAuditionRim
+                            ? 'Audition Rim / Edge zone'
+                            : isKick
+                            ? 'Rim/Edge is not available on single Kick input'
+                            : 'Switch pad to a Dual or 3-Way mode to audition Rim/Edge'
+                        }
+                        className="inline-flex items-center justify-center w-[54px] py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent transition-colors whitespace-nowrap"
+                      >
+                        Rim
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canAuditionBell}
+                        onClick={() => onTriggerPad(leftPad.id, 'bell')}
+                        title={
+                          canAuditionBell
+                            ? 'Audition 3rd Zone (Bell)'
+                            : isKick
+                            ? '3rd Zone (Bell) is not available on single Kick input'
+                            : 'Enable 3rd Zone below to audition Bell'
+                        }
+                        className="inline-flex items-center justify-center w-[54px] py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent transition-colors whitespace-nowrap"
+                      >
+                        Bell
+                      </button>
+                    </div>
                   </div>
-                );
-              })()}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 min-h-5">
-              <p className="text-xs text-slate-500 dark:text-slate-400 truncate min-w-0">
-                {isKick
-                  ? `LCD: ${getPadDisplayName(leftPad, customNames)} · Channel ${leftPad.midiChannel} · Note #${leftPad.note} (${formatMidiNote(leftPad.note).label})`
-                  : `${currentTemplateMeta.label} · LCD: ${getPadDisplayName(leftPad, customNames)} · Ch ${leftPad.midiChannel} · Head/Bow #${leftPad.note} · Rim/Edge #${rightPad?.note ?? 0}${
-                      thirdZone && !thirdZone.disabled ? ` · Bell #${thirdZone.note}` : ''
-                    }`}
-              </p>
-              <SectionSyncBanner
-                state={pairSyncSummary.state}
-                diffCount={pairSyncSummary.diffCount}
-                unknownLabel={
-                  isKick
-                    ? 'Sync unknown · Click Get Input to read from MegaDrum'
-                    : 'Sync unknown · Click Get Pair to read from MegaDrum'
-                }
-                onRevert={
-                  snapLeftPad ? () => onRevertPairToModule(selectedPairIndex) : undefined
-                }
-              />
-            </div>
-
-            {autoSelectOnHit && (
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-md border border-emerald-500/30 bg-emerald-50/60 dark:bg-emerald-950/25 text-xs">
-                <div className="flex flex-wrap items-center gap-2 text-emerald-900 dark:text-emerald-200 min-w-0">
-                  <Crosshair className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span className="font-medium">Auto-Select on Hit</span>
-                  {lastTriggeredInput ? (
-                    <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
-                      · Last hit: In {String(lastTriggeredInput.padId).padStart(2, '0')} (
-                      {pads[lastTriggeredInput.padId - 1]?.name || `Input ${lastTriggeredInput.padId}`}) via{' '}
-                      {lastTriggeredInput.source === 'cc'
-                        ? 'TriggeredIn CC #119'
-                        : lastTriggeredInput.source === 'sysex'
-                        ? 'TriggeredIn SysEx'
-                        : 'MIDI Note'}
-                    </span>
-                  ) : (
-                    <span className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
-                      · Strike any pad on your kit to jump directly to its configuration
-                    </span>
-                  )}
                 </div>
+              </>
+            );
+          })()}
 
-                {!sendTriggeredIn && onEnableSendTriggeredIn && (
-                  <button
-                    type="button"
-                    onClick={onEnableSendTriggeredIn}
-                    className="px-2 py-0.5 text-[11px] font-semibold rounded bg-emerald-600 hover:bg-emerald-700 text-white whitespace-nowrap shrink-0"
-                    title="Enable Misc Send TriggeredIn (SysEx 0x01) so MegaDrum reports exact physical input numbers even for shared or unassigned notes"
-                  >
-                    {midiConnected
-                      ? 'Enable & Send TriggeredIn (0x01)'
-                      : 'Enable Send TriggeredIn (0x01)'}
-                  </button>
+          {autoSelectOnHit && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-md border border-emerald-500/30 bg-emerald-50/60 dark:bg-emerald-950/25 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-emerald-900 dark:text-emerald-200 min-w-0">
+                <Crosshair className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="font-medium">Auto-Select on Hit</span>
+                {lastTriggeredInput ? (
+                  <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
+                    · Last hit: In {String(lastTriggeredInput.padId).padStart(2, '0')} (
+                    {pads[lastTriggeredInput.padId - 1]?.name || `Input ${lastTriggeredInput.padId}`}) via{' '}
+                    {lastTriggeredInput.source === 'cc'
+                      ? 'TriggeredIn CC #119'
+                      : lastTriggeredInput.source === 'sysex'
+                      ? 'TriggeredIn SysEx'
+                      : 'MIDI Note'}
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+                    · Strike any pad on your kit to jump directly to its configuration
+                  </span>
                 )}
               </div>
-            )}
-          </div>
+
+              {!sendTriggeredIn && onEnableSendTriggeredIn && (
+                <button
+                  type="button"
+                  onClick={onEnableSendTriggeredIn}
+                  className="px-2 py-0.5 text-[11px] font-semibold rounded bg-emerald-600 hover:bg-emerald-700 text-white whitespace-nowrap shrink-0"
+                  title="Enable Misc Send TriggeredIn (SysEx 0x01) so MegaDrum reports exact physical input numbers even for shared or unassigned notes"
+                >
+                  {midiConnected
+                    ? 'Enable & Send TriggeredIn (0x01)'
+                    : 'Enable Send TriggeredIn (0x01)'}
+                </button>
+              )}
+            </div>
+          )}
 
           {showKitMap && (
             <KitVisualizer
@@ -677,7 +752,11 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
         )}
 
         {/* Side-by-Side Head/Bow (Left Input) + Rim/Edge (Right Input) */}
-        <div className={`grid grid-cols-1 ${!isKick && rightPad ? 'xl:grid-cols-2' : ''} gap-6`}>
+        <div
+          className={`grid grid-cols-1 ${
+            !isKick && rightPad ? (showDockedMonitor ? '2xl:grid-cols-2' : 'xl:grid-cols-2') : ''
+          } gap-6`}
+        >
           <InputColumnSection
             title={isKick ? `Input 01 — ${leftPad.name}` : `Head / Bow (Input ${leftPad.id})`}
             isLeftInput={true}
@@ -891,6 +970,23 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
           </section>
         )}
       </main>
+
+      {showDockedMonitor && (
+        <DockedMidiMonitor
+          logs={midiLogs}
+          config={fullConfig}
+          selectedPairIndex={selectedPairIndex}
+          selectedPadPositional={leftPos}
+          livePedalPosition={livePedalPosition}
+          midiConnected={midiConnected}
+          onClearLogs={onClearMidiLogs}
+          onTestHit={() => onTriggerPad(leftPad.id, 'head')}
+          onSimulatePositionalHit={onSimulatePositionalHit}
+          onSelectPair={onSelectPair}
+          onOpenFullMidiLog={onOpenFullMidiLog}
+          onClose={onToggleDockedMonitor}
+        />
+      )}
     </div>
   );
 };

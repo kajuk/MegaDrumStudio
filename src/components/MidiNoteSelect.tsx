@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link2, Volume2 } from 'lucide-react';
-import { FieldSyncInfo, formatMidiNote, GM_DRUM_MAP } from '../types/megadrum';
+import { FieldSyncInfo } from '../types/megadrum';
+import { useNoteMap } from '../contexts/NoteMapContext';
 import { playDrumSound } from '../utils/drumAudio';
 import { syncInputClass, syncLabelClass } from './SyncIndicator';
 
@@ -18,10 +19,6 @@ interface MidiNoteSelectProps {
   linkTitle?: string;
 }
 
-const COMMON_NOTES = Object.keys(GM_DRUM_MAP)
-  .map(Number)
-  .sort((a, b) => a - b);
-
 export const MidiNoteSelect: React.FC<MidiNoteSelectProps> = ({
   label,
   value,
@@ -35,7 +32,8 @@ export const MidiNoteSelect: React.FC<MidiNoteSelectProps> = ({
   onToggleLinked,
   linkTitle = 'Lock to Main Note',
 }) => {
-  const { pitch, label: gmLabel } = formatMidiNote(value);
+  const { entries, formatNote, activePreset } = useNoteMap();
+  const { pitch, label: noteLabel, isMapped } = formatNote(value);
   const state = sync?.state ?? 'in_sync';
   const isLocked = disabled || linked;
 
@@ -110,9 +108,10 @@ export const MidiNoteSelect: React.FC<MidiNoteSelectProps> = ({
           )}`}
         />
         <select
-          aria-label={`${label} preset`}
+          aria-label={`${label} preset (${activePreset.shortName})`}
+          title={`Note Map: ${activePreset.name}`}
           disabled={isLocked}
-          value={GM_DRUM_MAP[value] ? value : -1}
+          value={isMapped ? value : -1}
           onChange={(e) => {
             const v = Number(e.target.value);
             if (v >= 0) onChange(v);
@@ -121,10 +120,11 @@ export const MidiNoteSelect: React.FC<MidiNoteSelectProps> = ({
             state
           )}`}
         >
-          {!GM_DRUM_MAP[value] && <option value={-1}>{gmLabel}</option>}
-          {COMMON_NOTES.map((n) => (
-            <option key={n} value={n}>
-              {n} · {GM_DRUM_MAP[n]}
+          {!isMapped && <option value={-1}>{noteLabel}</option>}
+          {entries.map((e) => (
+            <option key={e.note} value={e.note}>
+              {e.note} · {e.label}
+              {e.isCustom ? ' *' : ''}
             </option>
           ))}
         </select>

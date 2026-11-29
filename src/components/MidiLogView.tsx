@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Download,
+  Music,
   Pause,
   Play,
   Search,
@@ -12,12 +13,20 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  formatMidiNote,
   MegaDrumConfig,
   MidiEventLog,
   MidiLogEventType,
 } from '../types/megadrum';
+import { useNoteMap } from '../contexts/NoteMapContext';
+import {
+  buildVisualMidiRows,
+  getPedalStateLabel,
+  getPositionalZoneLabel,
+  getVelocityTier,
+  resolveMidiNoteContext,
+} from '../utils/midiHitAnalysis';
 import { decodeMidiLogDetails, normalizeHexBytes } from '../utils/midiLogFormat';
+import { PositionalSensingMeter } from './PositionalSensingMeter';
 
 interface MidiLogViewProps {
   logs: MidiEventLog[];
@@ -26,155 +35,13 @@ interface MidiLogViewProps {
   livePedalPosition: number;
   onClearLogs: () => void;
   onTestHit: () => void;
+  onSimulatePositionalHit?: (cc16Value: number) => void;
   onJumpToPadPair?: (pairIndex: number) => void;
 }
 
 type LogViewMode = 'split' | 'visual' | 'raw';
 type DirectionFilter = 'all' | 'in' | 'out';
 type RawTypeFilter = 'all' | 'note' | 'note_off' | 'cc' | 'aftertouch' | 'sysex' | 'program' | 'error';
-
-interface ResolvedPadContext {
-  padLabel: string;
-  zoneLabel: string;
-  pairIndex: number | null;
-  notePitch: string;
-  gmLabel: string;
-}
-
-function getPairIndexForPadId(padId: number): number {
-  if (padId <= 1) return 0;
-  return Math.floor(padId / 2);
-}
-
-function resolveMidiNoteContext(
-  note: number,
-  channel: number | undefined,
-  config: MegaDrumConfig
-): ResolvedPadContext {
-  const { pitch, label: gmLabel } = formatMidiNote(note);
-  const activeCount = Math.min(config.pads.length, Math.max(17, config.global.maxInputs - 1));
-  const activePads = config.pads.slice(0, activeCount);
-
-  // Check pedal-specific articulated notes first so Hi-Hat Chick/Splash/Closed stand out clearly
-  const p = config.pedal;
-  const hhPair = Math.max(1, Math.floor(p.hhInput / 2));
-  if (note > 0) {
-    if (p.chickNote === note) {
-      return { padLabel: 'Hi-Hat Pedal', zoneLabel: 'Chick', pairIndex: hhPair, notePitch: pitch, gmLabel };
-    }
-    if (p.splashNote === note) {
-      return { padLabel: 'Hi-Hat Pedal', zoneLabel: 'Splash', pairIndex: hhPair, notePitch: pitch, gmLabel };
-    }
-    if (p.bowClosedNote === note) {
-      return { padLabel: 'HiHat', zoneLabel: 'Closed Bow', pairIndex: hhPair, notePitch: pitch, gmLabel };
-    }
-    if (p.edgeClosedNote === note) {
-      return { padLabel: 'HiHat', zoneLabel: 'Closed Edge', pairIndex: hhPair, notePitch: pitch, gmLabel };
-    }
-    if (p.bellClosedNote === note) {
-      return { padLabel: 'HiHat', zoneLabel: 'Closed Bell', pairIndex: hhPair, notePitch: pitch, gmLabel };
-    }
-    if (p.bowHalfOpenNote === note || p.bowHalfOpen2Note === note) {
-      return { padLabel: 'HiHat', zoneLabel: 'Half-Open Bow', pairIndex: hhPair, notePitch: pitch, gmLabel };
-    }
-    if (p.edgeHalfOpenNote === note || p.edgeHalfOpen2Note === note) {
-      return { padLabel: 'HiHat', zoneLabel: 'Half-Open Edge', pairIndex: hhPair, notePitch: pitch, gmLabel };
-    }
-    if (p.bowSemiOpenNote === note || p.bowSemiOpen2Note === note) {
-      return { padLabel: 'HiHat', zoneLabel: 'Semi-Open Bow', pairIndex: hhPair, notePitch: pitch, gmLabel };
-    }
-    if (p.edgeSemiOpenNote === note || p.edgeSemiOpen2Note === note) {
-      return { padLabel: 'HiHat', zoneLabel: 'Semi-Open Edge', pairIndex: hhPair, notePitch: pitch, gmLabel };
-    }
-    if (p.bowSemiClosedNote === note) {
-      return { padLabel: 'HiHat', zoneLabel: 'Semi-Closed Bow', pairIndex: hhPair, notePitch: pitch, gmLabel };
-    }
-    if (p.edgeSemiClosedNote === note) {
-      return { padLabel: 'HiHat', zoneLabel: 'Semi-Closed Edge', pairIndex: hhPair, notePitch: pitch, gmLabel };
-    }
-  }
-
-  const findPad = (matchChannel: boolean) =>
-    activePads.find(
-      (pad) =>
-        !pad.disabled &&
-        (!matchChannel || channel === undefined || pad.midiChannel === channel) &&
-        (pad.note === note || pad.altNote === note || pad.pressrollNote === note)
-    );
-
-  const matchedPad = findPad(true) || findPad(false);
-  if (matchedPad) {
-    const isRim = matchedPad.id > 1 && (matchedPad.id & 1) === 1;
-    const isAlt = matchedPad.note !== note && matchedPad.altNote === note;
-    const isPressroll = matchedPad.note !== note && matchedPad.pressrollNote === note;
-    const zoneBase = matchedPad.id === 1 ? 'Head' : isRim ? 'Rim/Edge' : 'Head/Bow';
-    const zoneLabel = isPressroll ? `${zoneBase} · Roll` : isAlt ? `${zoneBase} · Alt` : zoneBase;
-    return {
-      padLabel: matchedPad.name,
-      zoneLabel,
-      pairIndex: getPairIndexForPadId(matchedPad.id),
-      notePitch: pitch,
-      gmLabel,
-    };
-  }
-
-  const thirdIdx = config.thirdZones.findIndex(
-    (z) => !z.disabled && (z.note === note || z.dampenedNote === note)
-  );
-  if (thirdIdx >= 0) {
-    const pairIdx = thirdIdx + 1;
-    const leftPad = config.pads[pairIdx * 2 - 1];
-    const z = config.thirdZones[thirdIdx];
-    return {
-      padLabel: leftPad?.name || `Pair ${pairIdx}`,
-      zoneLabel: z.dampenedNote === note && z.note !== note ? 'Bell (Dampened)' : 'Bell (3rd)',
-      pairIndex: pairIdx,
-      notePitch: pitch,
-      gmLabel,
-    };
-  }
-
-  return {
-    padLabel: gmLabel,
-    zoneLabel: `Note #${note}`,
-    pairIndex: null,
-    notePitch: pitch,
-    gmLabel,
-  };
-}
-
-function getVelocityTier(vel: number): {
-  label: string;
-  barClass: string;
-  textClass: string;
-} {
-  if (vel >= 120) {
-    return {
-      label: vel === 127 ? 'Peak 127' : 'Peak',
-      barClass: 'bg-red-500',
-      textClass: 'text-red-600 dark:text-red-400',
-    };
-  }
-  if (vel >= 95) {
-    return {
-      label: 'Strong',
-      barClass: 'bg-amber-500',
-      textClass: 'text-amber-600 dark:text-amber-400',
-    };
-  }
-  if (vel >= 45) {
-    return {
-      label: 'Medium',
-      barClass: 'bg-emerald-500',
-      textClass: 'text-emerald-600 dark:text-emerald-400',
-    };
-  }
-  return {
-    label: 'Soft',
-    barClass: 'bg-sky-500',
-    textClass: 'text-sky-600 dark:text-sky-400',
-  };
-}
 
 function getTypeLabel(type: MidiLogEventType): string {
   switch (type) {
@@ -204,8 +71,11 @@ export const MidiLogView: React.FC<MidiLogViewProps> = ({
   livePedalPosition,
   onClearLogs,
   onTestHit,
+  onSimulatePositionalHit,
   onJumpToPadPair,
 }) => {
+  const { noteMapId, activePreset, customOverrides, customOverrideCount, openNoteMapModal } =
+    useNoteMap();
   const [viewMode, setViewMode] = useState<LogViewMode>('split');
   const [directionFilter, setDirectionFilter] = useState<DirectionFilter>('all');
   const [isPaused, setIsPaused] = useState<boolean>(false);
@@ -250,41 +120,17 @@ export const MidiLogView: React.FC<MidiLogViewProps> = ({
     return activeLogs.filter((l) => l.direction === directionFilter);
   }, [activeLogs, directionFilter]);
 
-  // Visual Log rows: Note On hits, Aftertouch/Chokes, and optionally Pedal/Positional CC
-  const visualRows = useMemo(() => {
-    const candidates = directionFilteredLogs.filter((l) => {
-      if (!includeVisualOut && l.direction === 'out') return false;
-      if (l.type === 'note' || l.type === 'aftertouch') return true;
-      if (l.type === 'cc' && includeVisualCC) return true;
-      return false;
-    });
-
-    // Compute delta against the chronologically previous visual item (i + 1)
-    return candidates.map((entry, idx) => {
-      const older = candidates[idx + 1];
-      const deltaMs =
-        older && typeof entry.timestampMs === 'number' && typeof older.timestampMs === 'number'
-          ? Math.max(0, Math.round(entry.timestampMs - older.timestampMs))
-          : null;
-
-      const resolved =
-        entry.note !== undefined
-          ? resolveMidiNoteContext(entry.note, entry.channel, config)
-          : null;
-
-      let timingFlag: 'double' | 'xtalk' | null = null;
-      if (entry.type === 'note' && older?.type === 'note' && deltaMs !== null && deltaMs < 18) {
-        timingFlag = older.note === entry.note ? 'double' : 'xtalk';
-      }
-
-      return {
-        entry,
-        deltaMs,
-        resolved,
-        timingFlag,
-      };
-    });
-  }, [config, directionFilteredLogs, includeVisualCC, includeVisualOut]);
+  // Visual Log rows: Note On hits, Aftertouch/Chokes, and optionally Pedal/Positional CC + CC #16 correlation
+  const { rows: visualRows, positionalHistory } = useMemo(
+    () =>
+      buildVisualMidiRows(directionFilteredLogs, config, {
+        includeCC: includeVisualCC,
+        includeOut: includeVisualOut,
+        noteMapId,
+        customOverrides,
+      }),
+    [config, customOverrides, directionFilteredLogs, includeVisualCC, includeVisualOut, noteMapId]
+  );
 
   const padActivityStats = useMemo(() => {
     const noteRows = visualRows.filter((r) => r.entry.type === 'note' && r.resolved);
@@ -364,12 +210,15 @@ export const MidiLogView: React.FC<MidiLogViewProps> = ({
       if (rawTypeFilter !== 'all' && l.type !== rawTypeFilter) return false;
       if (!q) return true;
       const resolved =
-        l.note !== undefined ? resolveMidiNoteContext(l.note, l.channel, config) : null;
+        l.note !== undefined
+          ? resolveMidiNoteContext(l.note, l.channel, config, noteMapId, customOverrides)
+          : null;
       return (
         l.summary.toLowerCase().includes(q) ||
         l.rawHex.toLowerCase().includes(q) ||
         l.type.toLowerCase().includes(q) ||
         (resolved?.padLabel.toLowerCase().includes(q) ?? false) ||
+        (resolved?.noteName.toLowerCase().includes(q) ?? false) ||
         (l.note !== undefined && String(l.note) === q)
       );
     });
@@ -382,11 +231,11 @@ export const MidiLogView: React.FC<MidiLogViewProps> = ({
           : null;
       const resolved =
         entry.note !== undefined
-          ? resolveMidiNoteContext(entry.note, entry.channel, config)
+          ? resolveMidiNoteContext(entry.note, entry.channel, config, noteMapId, customOverrides)
           : null;
       return { entry, deltaMs, resolved };
     });
-  }, [config, directionFilteredLogs, rawSearch, rawTypeFilter]);
+  }, [config, customOverrides, directionFilteredLogs, noteMapId, rawSearch, rawTypeFilter]);
 
   const handleCopyHex = (id: string, hex: string) => {
     void navigator.clipboard?.writeText(normalizeHexBytes(hex));
@@ -419,14 +268,7 @@ export const MidiLogView: React.FC<MidiLogViewProps> = ({
   };
 
   const pedalCcDisplay = padActivityStats.latestPedalCc?.ccValue ?? livePedalPosition;
-  const pedalStateLabel =
-    pedalCcDisplay >= config.pedal.closedLevel
-      ? 'Closed'
-      : pedalCcDisplay >= config.pedal.halfOpenLevel
-      ? 'Half Open'
-      : pedalCcDisplay >= config.pedal.semiOpenLevel
-      ? 'Semi Open'
-      : 'Open';
+  const pedalStateLabel = getPedalStateLabel(pedalCcDisplay, config);
 
   return (
     <main className="flex-1 flex flex-col overflow-hidden bg-[var(--md-canvas)]">
@@ -483,6 +325,21 @@ export const MidiLogView: React.FC<MidiLogViewProps> = ({
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            onClick={openNoteMapModal}
+            title={`Active VST Drum Note Map: ${activePreset.name}${
+              customOverrideCount > 0 ? ` (${customOverrideCount} custom overrides)` : ''
+            }`}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] whitespace-nowrap"
+          >
+            <Music className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+            <span>
+              Map: {activePreset.shortName}
+              {customOverrideCount > 0 ? '*' : ''}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -591,34 +448,26 @@ export const MidiLogView: React.FC<MidiLogViewProps> = ({
               )}
             </div>
 
-            {/* 2. Hi-Hat Pedal & Positional Sensing Meters */}
-            <div className="border border-[var(--md-border)] rounded-lg bg-[var(--md-panel)] p-4 space-y-2.5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-medium">Pedal (CC #{config.pedal.cc}) &amp; Positional</span>
-                <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
-                  {pedalStateLabel} · {pedalCcDisplay}
-                </span>
-              </div>
-              <div className="space-y-1.5">
-                <div className="h-2 rounded-sm bg-[var(--md-inset)] overflow-hidden">
+            {/* 2. Positional Sensing (CC #16) Radial Visualizer & Hi-Hat Pedal */}
+            <div className="border border-[var(--md-border)] rounded-lg bg-[var(--md-panel)] p-4 space-y-3">
+              <PositionalSensingMeter
+                latestValue={positionalHistory[0]?.value ?? padActivityStats.latestPosCc?.ccValue ?? null}
+                history={positionalHistory}
+                compact
+                onSimulatePositionalHit={onSimulatePositionalHit}
+              />
+              <div className="pt-2 border-t border-[var(--md-border)] space-y-1">
+                <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="font-medium">Hi-Hat Pedal (CC #{config.pedal.cc})</span>
+                  <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                    {pedalStateLabel} · {pedalCcDisplay}
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-sm bg-[var(--md-inset)] overflow-hidden">
                   <div
                     className="h-full bg-indigo-500 transition-all duration-100"
                     style={{ width: `${Math.round((pedalCcDisplay / 127) * 100)}%` }}
                   />
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                  <span>Positional (CC #16):</span>
-                  <span>
-                    {padActivityStats.latestPosCc?.ccValue !== undefined
-                      ? `${padActivityStats.latestPosCc.ccValue}/127 (${
-                          padActivityStats.latestPosCc.ccValue < 42
-                            ? 'Center'
-                            : padActivityStats.latestPosCc.ccValue < 85
-                            ? 'Mid'
-                            : 'Edge'
-                        })`
-                      : 'No CC #16 yet'}
-                  </span>
                 </div>
               </div>
             </div>
@@ -762,7 +611,7 @@ export const MidiLogView: React.FC<MidiLogViewProps> = ({
                   </div>
                 ) : (
                   <div className="divide-y divide-[var(--md-border)]">
-                    {filteredVisualRows.map(({ entry, deltaMs, resolved, timingFlag }) => {
+                    {filteredVisualRows.map(({ entry, deltaMs, resolved, timingFlag, positionalCc }) => {
                       const isNote = entry.type === 'note';
                       const isCC = entry.type === 'cc';
                       const isAftertouch = entry.type === 'aftertouch';
@@ -797,7 +646,7 @@ export const MidiLogView: React.FC<MidiLogViewProps> = ({
                           </div>
 
                           {/* Pad / Zone / CC Name */}
-                          <div className="w-[155px] min-w-0 shrink-0">
+                          <div className="w-[168px] min-w-0 shrink-0">
                             {isNote && resolved ? (
                               <>
                                 <div className="flex items-center gap-1.5 min-w-0">
@@ -815,8 +664,11 @@ export const MidiLogView: React.FC<MidiLogViewProps> = ({
                                     </button>
                                   )}
                                 </div>
-                                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                                  {resolved.zoneLabel} · #{entry.note} ({resolved.notePitch})
+                                <div
+                                  className="text-[11px] text-slate-500 dark:text-slate-400 truncate"
+                                  title={`${resolved.noteName} (#${entry.note} ${resolved.notePitch})`}
+                                >
+                                  {resolved.zoneLabel} · #{entry.note} {resolved.noteName}
                                 </div>
                               </>
                             ) : isAftertouch ? (
@@ -839,6 +691,9 @@ export const MidiLogView: React.FC<MidiLogViewProps> = ({
                                 </div>
                                 <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
                                   CC #{entry.cc} · Ch {entry.channel ?? 10}
+                                  {entry.cc === 16 && entry.ccValue !== undefined
+                                    ? ` · ${getPositionalZoneLabel(entry.ccValue)}`
+                                    : ''}
                                 </div>
                               </>
                             )}
@@ -870,8 +725,13 @@ export const MidiLogView: React.FC<MidiLogViewProps> = ({
                                 }`}
                                 style={{ width: `${pct}%` }}
                               />
-                              <span className="absolute inset-y-0 right-2 flex items-center text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-300 mix-blend-normal">
-                                {isNote ? tier.label : isAftertouch ? 'Choke' : 'CC'}
+                              <span className="absolute inset-y-0 right-2 flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-300 mix-blend-normal">
+                                {isNote && positionalCc !== null && (
+                                  <span className="text-blue-700 dark:text-blue-300 font-semibold">
+                                    Pos {positionalCc} ({getPositionalZoneLabel(positionalCc)}) ·
+                                  </span>
+                                )}
+                                <span>{isNote ? tier.label : isAftertouch ? 'Choke' : 'CC'}</span>
                               </span>
                             </div>
                           </div>

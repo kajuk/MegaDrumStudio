@@ -14,11 +14,13 @@ import {
 import { MidiAlertModal } from './components/MidiAlertModal';
 import { CustomPadNamesModal } from './components/CustomPadNamesModal';
 import { MidiOptionsModal } from './components/MidiOptionsModal';
+import { NoteMapModal } from './components/NoteMapModal';
 import {
   CrossPadCopyModal,
   CrossPadCopyMode,
   CrossPadCopyRequest,
 } from './components/CrossPadCopyModal';
+import { NoteMapProvider } from './contexts/NoteMapContext';
 import { cloneConfig, FACTORY_PRESETS } from './data/presets';
 import { SysexBatchResult, SysexTaskItem, useWebMidi } from './hooks/useWebMidi';
 import {
@@ -87,6 +89,7 @@ import {
 const STORAGE_KEY = 'megadrum_studio_config_v2';
 const LIVE_UPDATES_STORAGE_KEY = 'megadrum_studio_live_updates_v1';
 const AUTO_SELECT_STORAGE_KEY = 'megadrum_studio_auto_select_hit_v1';
+const DOCKED_MONITOR_STORAGE_KEY = 'megadrum_studio_docked_monitor_v1';
 
 function downloadBlob(data: BlobPart, filename: string, mime: string) {
   const blob = new Blob([data], { type: mime });
@@ -166,7 +169,18 @@ export default function App() {
   const [alertModalOpen, setAlertModalOpen] = useState<boolean>(false);
   const [customNamesModalOpen, setCustomNamesModalOpen] = useState<boolean>(false);
   const [midiOptionsModalOpen, setMidiOptionsModalOpen] = useState<boolean>(false);
+  const [noteMapModalOpen, setNoteMapModalOpen] = useState<boolean>(false);
   const [autoSyncPromptOpen, setAutoSyncPromptOpen] = useState<boolean>(false);
+  const [showDockedMonitor, setShowDockedMonitor] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(DOCKED_MONITOR_STORAGE_KEY);
+      if (saved === 'true') return true;
+      if (saved === 'false') return false;
+    } catch {
+      // ignore storage errors
+    }
+    return typeof window !== 'undefined' ? window.innerWidth >= 1280 : false;
+  });
   const [crossPadCopyModal, setCrossPadCopyModal] = useState<{
     open: boolean;
     mode: CrossPadCopyMode;
@@ -256,6 +270,14 @@ export default function App() {
       // Ignore quota errors
     }
   }, [autoSelectOnHit]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DOCKED_MONITOR_STORAGE_KEY, showDockedMonitor ? 'true' : 'false');
+    } catch {
+      // Ignore quota errors
+    }
+  }, [showDockedMonitor]);
 
   const selectInputByPadId = useCallback((padId: number, source: 'cc' | 'sysex' | 'note') => {
     const maxPadId = Math.min(55, Math.max(1, configRef.current.global.maxInputs - 1));
@@ -805,6 +827,29 @@ export default function App() {
       });
     },
     [audioEnabled, config.pads, config.thirdZones, midi]
+  );
+
+  // Simulate MegaDrum Positional Sensing (CC #16 immediately preceding Note On)
+  const handleSimulatePositionalHit = useCallback(
+    (cc16Value: number) => {
+      const clampedCc = Math.max(0, Math.min(127, Math.round(cc16Value)));
+      const targetPadId = selectedPairIndex === 0 ? 1 : selectedPairIndex * 2;
+      const pad = config.pads[targetPadId - 1] || config.pads[3] || config.pads[0];
+      if (!pad) return;
+      const ch = pad.midiChannel;
+      const zoneLabel = clampedCc < 43 ? 'Center' : clampedCc < 85 ? 'Mid' : 'Edge';
+      midi.logSimulatedEvent({
+        direction: 'out',
+        type: 'cc',
+        channel: ch,
+        cc: 16,
+        ccValue: clampedCc,
+        summary: `Positional CC #16 (${zoneLabel}) = ${clampedCc}`,
+        rawHex: formatBytesHex([0xb0 | ((ch - 1) & 0x0f), 16, clampedCc & 0x7f]),
+      });
+      handleTriggerPad(pad.id, 'head');
+    },
+    [config.pads, handleTriggerPad, midi, selectedPairIndex]
   );
 
   // Config mutators
@@ -2257,7 +2302,8 @@ export default function App() {
   }, [isPermissionAlert, midi]);
 
   return (
-    <div className="h-screen flex flex-col bg-[var(--md-canvas)] text-slate-900 dark:text-slate-100 overflow-hidden">
+    <NoteMapProvider onOpenNoteMapModal={() => setNoteMapModalOpen(true)}>
+      <div className="h-screen flex flex-col bg-[var(--md-canvas)] text-slate-900 dark:text-slate-100 overflow-hidden">
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -2356,6 +2402,7 @@ export default function App() {
 
       {activeTab === 'pads' && (
         <KitPadsView
+          fullConfig={config}
           pads={config.pads}
           thirdZones={config.thirdZones}
           positionals={config.positionals}
@@ -2375,6 +2422,9 @@ export default function App() {
           autoSelectOnHit={autoSelectOnHit}
           sendTriggeredIn={config.misc.sendTriggeredIn}
           midiConnected={midi.connected}
+          midiLogs={midi.midiLogs}
+          livePedalPosition={livePedalPosition}
+          showDockedMonitor={showDockedMonitor}
           lastTriggeredInput={lastTriggeredInput}
           onSelectPair={setSelectedPairIndex}
           onUpdatePad={handleUpdatePad}
@@ -2397,6 +2447,10 @@ export default function App() {
           }
           onToggleAutoSelectOnHit={handleToggleAutoSelectOnHit}
           onEnableSendTriggeredIn={handleEnableSendTriggeredIn}
+          onToggleDockedMonitor={() => setShowDockedMonitor((v) => !v)}
+          onClearMidiLogs={midi.clearLogs}
+          onOpenFullMidiLog={() => setActiveTab('log')}
+          onSimulatePositionalHit={handleSimulatePositionalHit}
         />
       )}
 
@@ -2504,6 +2558,7 @@ export default function App() {
           livePedalPosition={livePedalPosition}
           onClearLogs={midi.clearLogs}
           onTestHit={() => handleTriggerPad(testHitPadId, 'head')}
+          onSimulatePositionalHit={handleSimulatePositionalHit}
           onJumpToPadPair={(pairIdx) => {
             setSelectedPairIndex(pairIdx);
             setActiveTab('pads');
@@ -2647,6 +2702,12 @@ export default function App() {
         }
       />
 
+      <NoteMapModal
+        open={noteMapModalOpen}
+        onDismiss={() => setNoteMapModalOpen(false)}
+        audioEnabled={audioEnabled}
+      />
+
       {notice && (
         <div
           role="status"
@@ -2660,6 +2721,7 @@ export default function App() {
           {notice.text}
         </div>
       )}
-    </div>
+      </div>
+    </NoteMapProvider>
   );
 }
