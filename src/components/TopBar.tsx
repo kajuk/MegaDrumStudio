@@ -56,13 +56,19 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="h-14 px-6 border-b border-[var(--md-border)] bg-[var(--md-header)] flex items-center justify-between gap-8 shrink-0">
-      {/* Zone 1: Brand wordmark */}
+      {/* Zone 1: Brand wordmark + version */}
       <button
         type="button"
         onClick={() => onSelectTab('pads')}
-        className="text-base font-display font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded"
+        title={`MegaDrum Studio build ${__APP_VERSION__} (UTC)`}
+        className="inline-flex items-baseline gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded"
       >
-        MegaDrum Studio
+        <span className="text-base font-display font-bold tracking-tight text-slate-900 dark:text-slate-100">
+          MegaDrum Studio
+        </span>
+        <span className="text-[11px] font-mono font-normal text-slate-400 dark:text-slate-500 tabular-nums">
+          {__APP_VERSION__}
+        </span>
       </button>
 
       {/* Zone 2: Primary navigation links */}
