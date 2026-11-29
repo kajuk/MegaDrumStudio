@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Download,
   FolderOpen,
+  Layers,
   Loader2,
   Music,
   Play,
@@ -59,6 +60,7 @@ interface WorkspaceToolbarProps {
   onImportFile: (file: File) => void;
   onExportMds: () => void;
   onExportSyx: () => void;
+  onOpenPartialConfig?: (mode: 'import' | 'export') => void;
   onTestHit: () => void;
   audioEnabled: boolean;
   onToggleAudio: () => void;
@@ -101,6 +103,7 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
   onImportFile,
   onExportMds,
   onExportSyx,
+  onOpenPartialConfig,
   onTestHit,
   audioEnabled,
   onToggleAudio,
@@ -480,7 +483,7 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".mds,.syx,.json,.txt"
+            accept=".mds,.mdp,.mdv,.syx,.json,.txt"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -493,11 +496,24 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
+            title="Import .mds, .mdp (pad preset), .mdv (curve), .syx, or .json file"
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-[#171D29] border border-slate-200 dark:border-slate-700 rounded hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
           >
             <FolderOpen className="w-3.5 h-3.5" />
-            Import .mds/.syx
+            Import
           </button>
+
+          {onOpenPartialConfig && (
+            <button
+              type="button"
+              onClick={() => onOpenPartialConfig('import')}
+              title="Selective Import / Merge or Partial Export (.mds, .mdp, .mdv)"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-[var(--md-control)] border border-[var(--md-border-strong)] rounded hover:bg-[var(--md-hover)] transition-colors whitespace-nowrap shrink-0"
+            >
+              <Layers className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+              Partial
+            </button>
+          )}
 
           <button
             type="button"

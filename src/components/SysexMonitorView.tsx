@@ -7,6 +7,7 @@ import {
   Cpu,
   Download,
   HardDrive,
+  Layers,
   RefreshCw,
   Trash2,
 } from 'lucide-react';
@@ -34,6 +35,7 @@ interface SysexMonitorViewProps {
   onExportMds: () => void;
   onExportSyx: () => void;
   onExportJson: () => void;
+  onOpenPartialConfig?: (mode: 'import' | 'export') => void;
   onQueryHardware: () => void;
   onSendBootloaderEnter: (packet: Uint8Array, label: string) => boolean;
   onSendFirmwareFrameWithAck: (
@@ -63,6 +65,7 @@ export const SysexMonitorView: React.FC<SysexMonitorViewProps> = ({
   onExportMds,
   onExportSyx,
   onExportJson,
+  onOpenPartialConfig,
   onQueryHardware,
   onSendBootloaderEnter,
   onSendFirmwareFrameWithAck,
@@ -405,6 +408,15 @@ export const SysexMonitorView: React.FC<SysexMonitorViewProps> = ({
                   >
                     <Download className="w-3.5 h-3.5" /> Export .json Snapshot
                   </button>
+                  {onOpenPartialConfig && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenPartialConfig('export')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-blue-500/40 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-950/50"
+                    >
+                      <Layers className="w-3.5 h-3.5" /> Partial Import / Export (.mds / .mdp / .mdv)
+                    </button>
+                  )}
                 </div>
               </section>
             </div>

@@ -3,8 +3,12 @@ import {
   Activity,
   Copy,
   Crosshair,
+  Download,
   Eye,
   EyeOff,
+  FileCode2,
+  FolderOpen,
+  Layers,
   RotateCcw,
   Search,
   Tag,
@@ -95,6 +99,9 @@ interface KitPadsViewProps {
   onClearMidiLogs: () => void;
   onOpenFullMidiLog: () => void;
   onSimulatePositionalHit: (cc16Value: number) => void;
+  onSavePairMdp?: (pairIndex: number) => void;
+  onLoadPairMdpFile?: (file: File) => void;
+  onOpenPartialConfig?: (mode: 'import' | 'export') => void;
 }
 
 const ZONE_TEMPLATES: {
@@ -168,12 +175,29 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
   onClearMidiLogs,
   onOpenFullMidiLog,
   onSimulatePositionalHit,
+  onSavePairMdp,
+  onLoadPairMdpFile,
+  onOpenPartialConfig,
 }) => {
   const { formatNote } = useNoteMap();
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<InputCategory>('all');
   const [showKitMap, setShowKitMap] = useState(true);
+  const [padFileMenuOpen, setPadFileMenuOpen] = useState(false);
+  const padFileMenuRef = useRef<HTMLDivElement>(null);
+  const mdpInputRef = useRef<HTMLInputElement>(null);
   const sidebarItemRefs = useRef<Record<number, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    if (!padFileMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (padFileMenuRef.current && !padFileMenuRef.current.contains(e.target as Node)) {
+        setPadFileMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [padFileMenuOpen]);
 
   useEffect(() => {
     const el = sidebarItemRefs.current[selectedPairIndex];
@@ -586,6 +610,89 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
                         <Crosshair className="w-3.5 h-3.5 shrink-0" />
                         Auto-Select
                       </button>
+                    )}
+
+                    {(onSavePairMdp || onLoadPairMdpFile || onOpenPartialConfig) && (
+                      <div ref={padFileMenuRef} className="relative shrink-0">
+                        <input
+                          ref={mdpInputRef}
+                          type="file"
+                          accept=".mdp,.mds,.txt"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) {
+                              onLoadPairMdpFile?.(f);
+                              e.target.value = '';
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setPadFileMenuOpen((v) => !v)}
+                          aria-expanded={padFileMenuOpen}
+                          title="Save or load portable .mdp pad presets or partial kit configs"
+                          className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap ${
+                            padFileMenuOpen
+                              ? 'border-blue-500/60 bg-blue-50/80 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                              : 'border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-600 dark:text-slate-300 hover:bg-[var(--md-hover)]'
+                          }`}
+                        >
+                          <FileCode2 className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                          Pad .mdp
+                        </button>
+
+                        {padFileMenuOpen && (
+                          <div className="absolute left-0 mt-1.5 w-56 rounded-lg border border-[var(--md-border-strong)] bg-[var(--md-panel)] shadow-xl py-1 z-30">
+                            {onSavePairMdp && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPadFileMenuOpen(false);
+                                  onSavePairMdp(selectedPairIndex);
+                                }}
+                                className="w-full px-3 py-1.5 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] flex items-center gap-2"
+                              >
+                                <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                                <span>
+                                  {isKick
+                                    ? 'Save Kick Preset (.mdp)'
+                                    : 'Save Current Pair (.mdp)'}
+                                </span>
+                              </button>
+                            )}
+                            {onLoadPairMdpFile && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPadFileMenuOpen(false);
+                                  mdpInputRef.current?.click();
+                                }}
+                                className="w-full px-3 py-1.5 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] flex items-center gap-2"
+                              >
+                                <FolderOpen className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                <span>Load Pad Preset (.mdp)...</span>
+                              </button>
+                            )}
+                            {onOpenPartialConfig && (
+                              <>
+                                <div className="my-1 border-t border-[var(--md-border)]" />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPadFileMenuOpen(false);
+                                    onOpenPartialConfig('import');
+                                  }}
+                                  className="w-full px-3 py-1.5 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)] flex items-center gap-2"
+                                >
+                                  <Layers className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                  <span>Selective Import / Export...</span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
 

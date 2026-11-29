@@ -20,8 +20,16 @@ import {
   CrossPadCopyMode,
   CrossPadCopyRequest,
 } from './components/CrossPadCopyModal';
+import {
+  PartialConfigModal,
+  PartialConfigModalMode,
+} from './components/PartialConfigModal';
 import { NoteMapProvider } from './contexts/NoteMapContext';
 import { cloneConfig, FACTORY_PRESETS } from './data/presets';
+import {
+  getPairPadIds,
+  serializePadOrPairMdp,
+} from './utils/partialConfig';
 import { SysexBatchResult, SysexTaskItem, useWebMidi } from './hooks/useWebMidi';
 import {
   ActiveHit,
@@ -190,6 +198,15 @@ export default function App() {
     open: false,
     mode: 'pair',
     pairIndex: 2,
+  });
+  const [partialConfigModal, setPartialConfigModal] = useState<{
+    open: boolean;
+    mode: PartialConfigModalMode;
+    initialFile: File | null;
+  }>({
+    open: false,
+    mode: 'import',
+    initialFile: null,
   });
   const [autoSelectOnHit, setAutoSelectOnHit] = useState<boolean>(() => {
     try {
@@ -2154,9 +2171,94 @@ export default function App() {
     }
   }, [handleConnectMidi, handleDisconnectMidi, midi.connectionPhase, showNotice]);
 
+  const handleOpenPartialConfig = useCallback(
+    (mode: PartialConfigModalMode, initialFile?: File) => {
+      setPartialConfigModal({
+        open: true,
+        mode,
+        initialFile: initialFile ?? null,
+      });
+    },
+    []
+  );
+
+  const handleDownloadTextFile = useCallback(
+    (content: string, filename: string, noticeMsg: string) => {
+      downloadBlob(content, filename, 'text/plain;charset=utf-8');
+      showNotice(noticeMsg);
+    },
+    [showNotice]
+  );
+
+  const handleApplyPartialImport = useCallback(
+    (nextConfig: MegaDrumConfig, liveBlocks: string[], summary: string) => {
+      setConfig(normalizeConfig(nextConfig));
+      setSelectedPresetId('custom');
+      if (liveBlocks.length > 0) {
+        enqueueLiveBlocks(liveBlocks);
+      }
+      showNotice(summary);
+    },
+    [enqueueLiveBlocks, showNotice]
+  );
+
+  const handleCopyCurveToTargets = useCallback(
+    (sourceCurveIdx: number, targetCurveIndices: number[]) => {
+      const validTargets = targetCurveIndices.filter(
+        (idx) => idx >= 0 && idx < 16 && idx !== sourceCurveIdx
+      );
+      if (validTargets.length === 0) return;
+
+      const sourcePoints = [...configRef.current.curves[sourceCurveIdx].points];
+      setConfig((prev) => {
+        const nextCurves = prev.curves.map((curve, idx) =>
+          validTargets.includes(idx) ? { ...curve, points: [...sourcePoints] } : curve
+        );
+        return { ...prev, curves: nextCurves };
+      });
+      setSelectedPresetId('custom');
+      enqueueLiveBlocks(validTargets.map((idx) => `curve:${idx}`));
+      showNotice(
+        `Copied Curve #${sourceCurveIdx + 1} (${configRef.current.curves[sourceCurveIdx].name}) to ${
+          validTargets.length
+        } curve slot${validTargets.length === 1 ? '' : 's'}`
+      );
+    },
+    [enqueueLiveBlocks, showNotice]
+  );
+
+  const handleSavePairMdp = useCallback(
+    (pairIndex: number) => {
+      const { leftIdx, rightIdx, thirdIdx } = getPairPadIds(pairIndex);
+      const leftPad = config.pads[leftIdx];
+      if (!leftPad) return;
+      const rightPad = rightIdx !== null ? config.pads[rightIdx] : undefined;
+      const thirdZone = thirdIdx !== null ? config.thirdZones[thirdIdx] : undefined;
+      const leftPos = config.positionals[leftIdx];
+      const rightPos = rightIdx !== null ? config.positionals[rightIdx] : undefined;
+
+      const mdpText = serializePadOrPairMdp(leftPad, rightPad, thirdZone, leftPos, rightPos);
+      const baseLabel = leftPad.name.replace(/\s+(Head|Bow)$/i, '').trim() || `pair-${pairIndex}`;
+      const slug = baseLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'pad';
+      const filename = `${slug}.mdp`;
+      downloadBlob(mdpText, filename, 'text/plain;charset=utf-8');
+      showNotice(
+        pairIndex === 0
+          ? `Saved Kick preset as ${filename}`
+          : `Saved ${baseLabel} pair preset as ${filename}`
+      );
+    },
+    [config.pads, config.positionals, config.thirdZones, showNotice]
+  );
+
   const handleImportFile = useCallback(
     async (file: File) => {
       const lower = file.name.toLowerCase();
+      if (lower.endsWith('.mdp') || lower.endsWith('.mdv')) {
+        handleOpenPartialConfig('import', file);
+        return;
+      }
+
       if (lower.endsWith('.syx')) {
         const buf = new Uint8Array(await file.arrayBuffer());
         const packets = splitSysexStream(buf);
@@ -2200,7 +2302,7 @@ export default function App() {
       setSelectedPresetId('custom');
       showNotice(`Imported .mds configuration: ${file.name}`);
     },
-    [config, showNotice]
+    [config, handleOpenPartialConfig, showNotice]
   );
 
   const handleExportMds = useCallback(() => {
@@ -2356,6 +2458,7 @@ export default function App() {
         onImportFile={handleImportFile}
         onExportMds={handleExportMds}
         onExportSyx={handleExportSyx}
+        onOpenPartialConfig={handleOpenPartialConfig}
         onTestHit={() => handleTriggerPad(testHitPadId, 'head')}
         audioEnabled={audioEnabled}
         onToggleAudio={() => setAudioEnabled((a) => !a)}
@@ -2451,6 +2554,9 @@ export default function App() {
           onClearMidiLogs={midi.clearLogs}
           onOpenFullMidiLog={() => setActiveTab('log')}
           onSimulatePositionalHit={handleSimulatePositionalHit}
+          onSavePairMdp={handleSavePairMdp}
+          onLoadPairMdpFile={(file) => handleOpenPartialConfig('import', file)}
+          onOpenPartialConfig={handleOpenPartialConfig}
         />
       )}
 
@@ -2489,13 +2595,26 @@ export default function App() {
       {activeTab === 'curves' && (
         <CurvesView
           curves={config.curves}
+          pads={config.pads}
+          pedal={config.pedal}
+          maxInputs={config.global.maxInputs}
+          activeHit={activeHit}
           syncSnapshot={moduleSnapshot}
           onUpdateCurve={handleUpdateCurve}
+          onCopyCurveToTargets={handleCopyCurveToTargets}
           onRevertCurveToModule={handleRevertCurveToModule}
           onGetCurveSysex={handleGetCurveSysex}
           onSendCurveSysex={handleSendCurveSysex}
           onGetAllCurvesSysex={handleGetAllCurvesSysex}
           onSendAllCurvesSysex={handleSendAllCurvesSysex}
+          onDownloadTextFile={handleDownloadTextFile}
+          onOpenPartialConfig={handleOpenPartialConfig}
+          onJumpToPadPair={(pairIdx) => {
+            setSelectedPairIndex(pairIdx);
+            setActiveTab('pads');
+          }}
+          onJumpToPedal={() => setActiveTab('pedal')}
+          onNotice={showNotice}
         />
       )}
 
@@ -2613,6 +2732,7 @@ export default function App() {
           onExportMds={handleExportMds}
           onExportSyx={handleExportSyx}
           onExportJson={handleExportJson}
+          onOpenPartialConfig={handleOpenPartialConfig}
           onQueryHardware={handleQueryHardware}
           onSendBootloaderEnter={midi.sendSysex}
           onSendFirmwareFrameWithAck={midi.sendFirmwareFrameWithAck}
@@ -2706,6 +2826,19 @@ export default function App() {
         open={noteMapModalOpen}
         onDismiss={() => setNoteMapModalOpen(false)}
         audioEnabled={audioEnabled}
+      />
+
+      <PartialConfigModal
+        open={partialConfigModal.open}
+        initialMode={partialConfigModal.mode}
+        initialFile={partialConfigModal.initialFile}
+        config={config}
+        selectedPairIndex={selectedPairIndex}
+        onDismiss={() =>
+          setPartialConfigModal((prev) => ({ ...prev, open: false, initialFile: null }))
+        }
+        onApplyImport={handleApplyPartialImport}
+        onDownloadTextFile={handleDownloadTextFile}
       />
 
       {notice && (
