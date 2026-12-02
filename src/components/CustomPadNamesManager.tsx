@@ -40,6 +40,10 @@ export const CustomPadNamesManager: React.FC<CustomPadNamesManagerProps> = ({
   compact = false,
 }) => {
   const maxSlots = getMaxCustomPadNames(mcuTypeId);
+  const modifiedCount = Array.from({ length: maxSlots }, (_, idx) => {
+    const snapVal = snapCustomNames?.[idx];
+    return snapVal !== null && snapVal !== undefined && snapVal !== (customNames[idx] || '') ? 1 : 0;
+  }).reduce<number>((sum, v) => sum + v, 0);
 
   return (
     <div className="space-y-4">
@@ -100,10 +104,18 @@ export const CustomPadNamesManager: React.FC<CustomPadNamesManagerProps> = ({
                 ? `Send and verify all ${maxSlots} custom pad names to MegaDrum EEPROM via SysEx 0x08`
                 : 'Connect MIDI to upload custom names to hardware'
             }
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded bg-blue-600 text-white hover:bg-blue-700 whitespace-nowrap"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded border whitespace-nowrap tabular-nums transition-colors ${
+              modifiedCount > 0
+                ? 'font-semibold border-amber-600 bg-amber-600 hover:bg-amber-700 text-white'
+                : 'font-medium border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141923] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
           >
-            <ArrowUpFromLine className="w-3.5 h-3.5" />
-            Send All (0x08)
+            <ArrowUpFromLine
+              className={`w-3.5 h-3.5 ${
+                modifiedCount > 0 ? 'text-white' : 'text-slate-500 dark:text-slate-400'
+              }`}
+            />
+            {modifiedCount > 0 ? `Send (${modifiedCount}) (0x08)` : 'Send All (0x08)'}
           </button>
         </div>
       </div>
@@ -164,7 +176,11 @@ export const CustomPadNamesManager: React.FC<CustomPadNamesManagerProps> = ({
                   type="button"
                   onClick={() => onSendCustomName(idx, currentVal)}
                   title={`Send Slot ${slotNum} "${currentVal}" (0x08) to MegaDrum`}
-                  className="p-1 rounded bg-blue-600 hover:bg-blue-700 text-white shrink-0"
+                  className={`p-1 rounded border shrink-0 transition-colors ${
+                    isModified
+                      ? 'border-amber-600 bg-amber-600 hover:bg-amber-700 text-white'
+                      : 'border-[var(--md-border)] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
                 >
                   <Send className="w-3 h-3" />
                 </button>

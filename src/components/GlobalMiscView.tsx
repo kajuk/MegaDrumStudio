@@ -182,13 +182,19 @@ export const GlobalMiscView: React.FC<GlobalMiscViewProps> = ({
                 <button
                   type="button"
                   onClick={onSendGlobal}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded text-white ${
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded border tabular-nums transition-colors ${
                     globalSummary.state === 'modified'
-                      ? 'bg-amber-600 hover:bg-amber-700'
-                      : 'bg-blue-600 hover:bg-blue-700'
+                      ? 'font-semibold border-amber-600 bg-amber-600 hover:bg-amber-700 text-white'
+                      : 'font-medium border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#171D29] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
-                  <ArrowUpFromLine className="w-3 h-3" />
+                  <ArrowUpFromLine
+                    className={`w-3 h-3 ${
+                      globalSummary.state === 'modified'
+                        ? 'text-white'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  />
                   {globalSummary.state === 'modified'
                     ? `Send Global (${globalSummary.diffCount})`
                     : 'Send Global'}
@@ -361,13 +367,19 @@ export const GlobalMiscView: React.FC<GlobalMiscViewProps> = ({
                 <button
                   type="button"
                   onClick={onSendMisc}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded text-white ${
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded border tabular-nums transition-colors ${
                     miscSummary.state === 'modified'
-                      ? 'bg-amber-600 hover:bg-amber-700'
-                      : 'bg-blue-600 hover:bg-blue-700'
+                      ? 'font-semibold border-amber-600 bg-amber-600 hover:bg-amber-700 text-white'
+                      : 'font-medium border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#171D29] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
-                  <ArrowUpFromLine className="w-3 h-3" />
+                  <ArrowUpFromLine
+                    className={`w-3 h-3 ${
+                      miscSummary.state === 'modified'
+                        ? 'text-white'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  />
                   {miscSummary.state === 'modified'
                     ? `Send Misc (${miscSummary.diffCount})`
                     : 'Send Misc'}

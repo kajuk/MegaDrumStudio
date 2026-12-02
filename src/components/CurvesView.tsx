@@ -345,10 +345,10 @@ export const CurvesView: React.FC<CurvesViewProps> = ({
                 type="button"
                 onClick={onSendAllCurvesSysex}
                 title="Send All 16 Curves to MegaDrum"
-                className={`px-2 py-1 text-[11px] font-medium rounded whitespace-nowrap tabular-nums ${
+                className={`px-2 py-1 text-[11px] font-medium rounded border whitespace-nowrap tabular-nums transition-colors ${
                   totalModifiedCurves > 0
-                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                    : 'bg-blue-600 hover:bg-blue-700 text-white'
+                    ? 'border-amber-600 bg-amber-600 hover:bg-amber-700 text-white'
+                    : 'border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)]'
                 }`}
               >
                 {totalModifiedCurves > 0 ? `Send (${totalModifiedCurves})` : 'Send All'}
@@ -474,13 +474,19 @@ export const CurvesView: React.FC<CurvesViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onSendCurveSysex(selectedCurveId, points)}
-                  className={`inline-flex items-center justify-center gap-1.5 w-[122px] py-1.5 text-xs font-semibold rounded text-white whitespace-nowrap shrink-0 tabular-nums ${
+                  className={`inline-flex items-center justify-center gap-1.5 w-[122px] py-1.5 text-xs rounded border whitespace-nowrap shrink-0 tabular-nums transition-colors ${
                     activeSummary.state === 'modified'
-                      ? 'bg-amber-600 hover:bg-amber-700'
-                      : 'bg-blue-600 hover:bg-blue-700'
+                      ? 'font-semibold border-amber-600 bg-amber-600 hover:bg-amber-700 text-white'
+                      : 'font-medium border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)]'
                   }`}
                 >
-                  <ArrowUpFromLine className="w-3.5 h-3.5 shrink-0" />
+                  <ArrowUpFromLine
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      activeSummary.state === 'modified'
+                        ? 'text-white'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  />
                   {activeSummary.state === 'modified'
                     ? `Send Curve (${activeSummary.diffCount})`
                     : 'Send Curve'}

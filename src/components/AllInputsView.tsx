@@ -357,10 +357,10 @@ export const AllInputsView: React.FC<AllInputsViewProps> = ({
               type="button"
               onClick={onSendAllPadsSysex}
               title="Send all active pads, cymbals, 3rd zones & positional settings to MegaDrum"
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap tabular-nums ${
+              className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap tabular-nums ${
                 counts.modified > 0
-                  ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                  : 'bg-blue-600 hover:bg-blue-700 text-white'
+                  ? 'border-amber-600 bg-amber-600 hover:bg-amber-700 text-white'
+                  : 'border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)]'
               }`}
             >
               {counts.modified > 0 ? `Send (${counts.modified})` : 'Send All'}

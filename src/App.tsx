@@ -794,6 +794,7 @@ export default function App() {
     setConnectionPopup(null);
     setAutoSyncPromptOpen(false);
     setDetectedHardware({ version: null, mcuTypeId: null });
+    setModuleSnapshot(createEmptySyncSnapshot());
     midiRef.current.disconnect();
   }, []);
 
@@ -801,6 +802,7 @@ export default function App() {
     if (!midi.connected) {
       setAutoSyncPromptOpen(false);
       setDetectedHardware({ version: null, mcuTypeId: null });
+      setModuleSnapshot(createEmptySyncSnapshot());
     }
   }, [midi.connected]);
 
@@ -3501,6 +3503,7 @@ export default function App() {
           onOpenMidiLog={() => setActiveTab('log')}
           onGetAllFromModule={handleGetAllFromModule}
           onSendAllToModule={handleSendAllToModule}
+          unsyncedCount={syncTotals.modifiedFields}
           onSaveToSlot={async (slot) => {
             await executeQueue(
               [

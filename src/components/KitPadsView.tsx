@@ -410,10 +410,10 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
               type="button"
               onClick={onSendAllPadsSysex}
               title="Send all active pads, cymbals, 3rd zones & positional settings to MegaDrum"
-              className={`px-2 py-1 text-[11px] font-medium rounded whitespace-nowrap tabular-nums transition-colors ${
+              className={`px-2 py-1 text-[11px] font-medium rounded border whitespace-nowrap tabular-nums transition-colors ${
                 totalModifiedPairs > 0
-                  ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                  : 'bg-blue-600 hover:bg-blue-700 text-white'
+                  ? 'border-amber-600 bg-amber-600 hover:bg-amber-700 text-white'
+                  : 'border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)]'
               }`}
             >
               {totalModifiedPairs > 0 ? `Send (${totalModifiedPairs})` : 'Send All'}
@@ -624,10 +624,10 @@ export const KitPadsView: React.FC<KitPadsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onSendPairSysex(selectedPairIndex)}
-                        className={`inline-flex items-center justify-center w-[114px] px-2.5 py-1.5 text-xs font-semibold rounded text-white transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                        className={`inline-flex items-center justify-center w-[114px] px-2.5 py-1.5 text-xs rounded border transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                           pairSyncSummary.state === 'modified'
-                            ? 'bg-amber-600 hover:bg-amber-700'
-                            : 'bg-blue-600 hover:bg-blue-700'
+                            ? 'font-semibold border-amber-600 bg-amber-600 hover:bg-amber-700 text-white'
+                            : 'font-medium border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)]'
                         }`}
                       >
                         {pairSyncSummary.state === 'modified'

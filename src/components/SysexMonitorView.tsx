@@ -26,6 +26,7 @@ interface SysexMonitorViewProps {
   onClearLogs: () => void;
   onGetAllFromModule: () => void;
   onSendAllToModule: () => void;
+  unsyncedCount?: number;
   onSaveToSlot: (slot: number) => void;
   onLoadFromSlot: (slot: number) => void;
   onQueryConfigCount: () => void;
@@ -66,6 +67,7 @@ export const SysexMonitorView: React.FC<SysexMonitorViewProps> = ({
   onClearLogs,
   onGetAllFromModule,
   onSendAllToModule,
+  unsyncedCount = 0,
   onSaveToSlot,
   onLoadFromSlot,
   onQueryConfigCount,
@@ -200,10 +202,18 @@ export const SysexMonitorView: React.FC<SysexMonitorViewProps> = ({
                 <button
                   type="button"
                   onClick={onSendAllToModule}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-blue-600 text-white hover:bg-blue-700 whitespace-nowrap"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded border whitespace-nowrap tabular-nums transition-colors ${
+                    unsyncedCount > 0
+                      ? 'font-semibold border-amber-600 bg-amber-600 hover:bg-amber-700 text-white'
+                      : 'font-medium border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141923] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
                 >
-                  <ArrowUpFromLine className="w-3.5 h-3.5" />
-                  Send All to Module
+                  <ArrowUpFromLine
+                    className={`w-3.5 h-3.5 ${
+                      unsyncedCount > 0 ? 'text-white' : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  />
+                  {unsyncedCount > 0 ? `Send Modified (${unsyncedCount})` : 'Send All to Module'}
                 </button>
               </>
             )}

@@ -722,10 +722,10 @@ export const PedalView: React.FC<PedalViewProps> = ({
             <button
               type="button"
               onClick={onSendPedalSysex}
-              className={`px-3 py-1.5 text-xs font-semibold rounded text-white transition-colors ${
+              className={`px-3 py-1.5 text-xs rounded border transition-colors tabular-nums ${
                 pedalSummary.state === 'modified'
-                  ? 'bg-amber-600 hover:bg-amber-700'
-                  : 'bg-blue-600 hover:bg-blue-700'
+                  ? 'font-semibold border-amber-600 bg-amber-600 hover:bg-amber-700 text-white'
+                  : 'font-medium border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)]'
               }`}
             >
               {pedalSummary.state === 'modified'

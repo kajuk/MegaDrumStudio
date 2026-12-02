@@ -361,13 +361,17 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
               disabled={isBusy}
               onClick={onSendAll}
               title="Write complete configuration to MegaDrum module via SysEx"
-              className={`w-[104px] inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-semibold rounded text-white disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums transition-colors ${
+              className={`w-[104px] inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-semibold rounded border disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums transition-colors ${
                 unsyncedCount > 0
-                  ? 'bg-amber-600 hover:bg-amber-700'
-                  : 'bg-blue-600 hover:bg-blue-700'
+                  ? 'border-amber-600 bg-amber-600 hover:bg-amber-700 text-white'
+                  : 'border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-800 dark:text-slate-100 hover:bg-[var(--md-hover)]'
               }`}
             >
-              <ArrowUpFromLine className="w-3.5 h-3.5 shrink-0" />
+              <ArrowUpFromLine
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  unsyncedCount > 0 ? 'text-white' : 'text-slate-500 dark:text-slate-400'
+                }`}
+              />
               {unsyncedCount > 0 ? `Send (${unsyncedCount})` : 'Send All'}
             </button>
 
