@@ -110,6 +110,8 @@ interface UseWebMidiOptions {
 
 const MIDI_IN_STORAGE_KEY = 'megadrum_studio_midi_in_v1';
 const MIDI_OUT_STORAGE_KEY = 'megadrum_studio_midi_out_v1';
+const MIDI_IN_NAME_STORAGE_KEY = 'megadrum_studio_midi_in_name_v1';
+const MIDI_OUT_NAME_STORAGE_KEY = 'megadrum_studio_midi_out_name_v1';
 const MIDI_TRANSPORT_STORAGE_KEY = 'megadrum_studio_midi_transport_v1';
 
 function loadSavedTransportOptions(): MidiTransportOptions {
@@ -198,6 +200,20 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
       return '';
     }
   });
+  const [lastUsedInputName, setLastUsedInputName] = useState<string>(() => {
+    try {
+      return localStorage.getItem(MIDI_IN_NAME_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [lastUsedOutputName, setLastUsedOutputName] = useState<string>(() => {
+    try {
+      return localStorage.getItem(MIDI_OUT_NAME_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [transportOptions, setTransportOptions] = useState<MidiTransportOptions>(() =>
     loadSavedTransportOptions()
   );
@@ -214,6 +230,12 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
   selectedInputIdRef.current = selectedInputId;
   const selectedOutputIdRef = useRef<string>(selectedOutputId);
   selectedOutputIdRef.current = selectedOutputId;
+  const lastUsedInputIdRef = useRef<string>(selectedInputId);
+  const lastUsedOutputIdRef = useRef<string>(selectedOutputId);
+  const lastUsedInputNameRef = useRef<string>(lastUsedInputName);
+  lastUsedInputNameRef.current = lastUsedInputName;
+  const lastUsedOutputNameRef = useRef<string>(lastUsedOutputName);
+  lastUsedOutputNameRef.current = lastUsedOutputName;
   const transportOptionsRef = useRef<MidiTransportOptions>(transportOptions);
   transportOptionsRef.current = transportOptions;
   const callbacksRef = useRef(options);
@@ -232,6 +254,7 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
   connectedRef.current = connected;
   const sysexAllowedRef = useRef<boolean>(false);
   sysexAllowedRef.current = sysexAllowed;
+  const firmwarePortModeRef = useRef<boolean>(false);
 
   const updateTransportOptions = useCallback((patch: Partial<MidiTransportOptions>) => {
     setTransportOptions((prev) => {
@@ -261,20 +284,40 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
   }, []);
 
   useEffect(() => {
+    if (!selectedInputId) return;
+    lastUsedInputIdRef.current = selectedInputId;
+    const matched = inputs.find((i) => i.id === selectedInputId);
+    if (matched?.name) {
+      lastUsedInputNameRef.current = matched.name;
+      setLastUsedInputName(matched.name);
+    }
     try {
-      if (selectedInputId) localStorage.setItem(MIDI_IN_STORAGE_KEY, selectedInputId);
+      localStorage.setItem(MIDI_IN_STORAGE_KEY, selectedInputId);
+      if (matched?.name) {
+        localStorage.setItem(MIDI_IN_NAME_STORAGE_KEY, matched.name);
+      }
     } catch {
       // Ignore storage errors
     }
-  }, [selectedInputId]);
+  }, [inputs, selectedInputId]);
 
   useEffect(() => {
+    if (!selectedOutputId) return;
+    lastUsedOutputIdRef.current = selectedOutputId;
+    const matched = outputs.find((o) => o.id === selectedOutputId);
+    if (matched?.name) {
+      lastUsedOutputNameRef.current = matched.name;
+      setLastUsedOutputName(matched.name);
+    }
     try {
-      if (selectedOutputId) localStorage.setItem(MIDI_OUT_STORAGE_KEY, selectedOutputId);
+      localStorage.setItem(MIDI_OUT_STORAGE_KEY, selectedOutputId);
+      if (matched?.name) {
+        localStorage.setItem(MIDI_OUT_NAME_STORAGE_KEY, matched.name);
+      }
     } catch {
       // Ignore storage errors
     }
-  }, [selectedOutputId]);
+  }, [outputs, selectedOutputId]);
 
   useEffect(() => {
     try {
@@ -461,24 +504,70 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
     setInputs(nextInputs);
     setOutputs(nextOutputs);
 
-    const prevIn = selectedInputIdRef.current;
-    const chosenIn =
-      prevIn && nextInputs.some((i) => i.id === prevIn)
-        ? prevIn
-        : nextInputs.find((i) => i.name.toLowerCase().includes('megadrum'))?.id ||
-          nextInputs[0]?.id ||
-          '';
+    const pickPreferredPort = (
+      ports: MidiPortInfo[],
+      currentId: string,
+      savedId: string,
+      savedName: string
+    ): MidiPortInfo | undefined => {
+      if (currentId) {
+        const byCurrentId = ports.find((p) => p.id === currentId);
+        if (byCurrentId) return byCurrentId;
+      }
+      if (savedId) {
+        const bySavedId = ports.find((p) => p.id === savedId);
+        if (bySavedId) return bySavedId;
+      }
+      if (savedName) {
+        const byExactName = ports.find((p) => p.name === savedName);
+        if (byExactName) return byExactName;
+        const lowerSaved = savedName.toLowerCase();
+        const byCiName = ports.find((p) => p.name.toLowerCase() === lowerSaved);
+        if (byCiName) return byCiName;
+      }
+      return ports.find((p) => p.name.toLowerCase().includes('megadrum')) || ports[0];
+    };
 
-    const prevOut = selectedOutputIdRef.current;
-    const chosenOut =
-      prevOut && nextOutputs.some((o) => o.id === prevOut)
-        ? prevOut
-        : nextOutputs.find((o) => o.name.toLowerCase().includes('megadrum'))?.id ||
-          nextOutputs[0]?.id ||
-          '';
+    const pickedIn = pickPreferredPort(
+      nextInputs,
+      selectedInputIdRef.current,
+      lastUsedInputIdRef.current,
+      lastUsedInputNameRef.current
+    );
+    const chosenIn = pickedIn?.id || '';
+
+    const pickedOut = pickPreferredPort(
+      nextOutputs,
+      selectedOutputIdRef.current,
+      lastUsedOutputIdRef.current,
+      lastUsedOutputNameRef.current
+    );
+    const chosenOut = pickedOut?.id || '';
 
     selectedInputIdRef.current = chosenIn;
     selectedOutputIdRef.current = chosenOut;
+    if (pickedIn) {
+      lastUsedInputIdRef.current = pickedIn.id;
+      lastUsedInputNameRef.current = pickedIn.name;
+      setLastUsedInputName(pickedIn.name);
+      try {
+        localStorage.setItem(MIDI_IN_STORAGE_KEY, pickedIn.id);
+        localStorage.setItem(MIDI_IN_NAME_STORAGE_KEY, pickedIn.name);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    if (pickedOut) {
+      lastUsedOutputIdRef.current = pickedOut.id;
+      lastUsedOutputNameRef.current = pickedOut.name;
+      setLastUsedOutputName(pickedOut.name);
+      try {
+        localStorage.setItem(MIDI_OUT_STORAGE_KEY, pickedOut.id);
+        localStorage.setItem(MIDI_OUT_NAME_STORAGE_KEY, pickedOut.name);
+      } catch {
+        // Ignore storage errors
+      }
+    }
     setSelectedInputId(chosenIn);
     setSelectedOutputId(chosenOut);
 
@@ -877,6 +966,7 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
       const { hasSysex, nextInputs, nextOutputs, chosenIn, chosenOut } =
         await requestAccessAndRefresh();
 
+      firmwarePortModeRef.current = false;
       setConnected(true);
 
       let resultMsg = '';
@@ -931,6 +1021,8 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
   const disconnect = useCallback(() => {
     cancelAllWaiters();
     busyRef.current = false;
+    connectedRef.current = false;
+    firmwarePortModeRef.current = false;
     if (accessRef.current) {
       accessRef.current.inputs.forEach((input) => {
         input.onmidimessage = null;
@@ -941,208 +1033,318 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
     setSysexStatus({ code: 'idle', message: 'Disconnected' });
   }, [cancelAllWaiters]);
 
+  const attachInputHandlers = useCallback(
+    (access: MIDIAccess, primaryInputId: string, opts: MidiTransportOptions) => {
+      const midi2Active =
+        !firmwarePortModeRef.current &&
+        opts.useSeparateMidi2In &&
+        Boolean(opts.midi2InputId) &&
+        opts.midi2InputId !== primaryInputId &&
+        access.inputs.has(opts.midi2InputId);
+
+      const buildInputHandler =
+        (portRole: 'primary' | 'midi2') => (ev: MIDIMessageEvent) => {
+          const data = ev.data;
+          if (!data || data.length === 0) return;
+          const curOpts = transportOptionsRef.current;
+
+          if (data[0] === SYSEX_START) {
+            // If separate MIDI2 is dedicated to SysEx, ignore SysEx arriving on Primary when MIDI2 is open
+            if (portRole === 'primary' && midi2Active && curOpts.midi2SysexOnly) {
+              return;
+            }
+            const packets = splitSysexStream(data);
+            packets.forEach((pkt) => {
+              const cmdName =
+                pkt.length >= 4 && pkt[1] === MD_SYSEX
+                  ? MD_SYSEX_NAMES[pkt[3]] || `Cmd 0x${pkt[3].toString(16)}`
+                  : 'Bootloader/SysEx';
+              appendLog({
+                direction: 'in',
+                type: 'sysex',
+                byteLength: pkt.length,
+                summary: `SysEx In${portRole === 'midi2' ? ' [MIDI2]' : ''}: ${cmdName} (${pkt.length}B)`,
+                rawHex: formatBytesHex(pkt),
+              });
+
+              // Notify any waiting SysEx transaction first
+              for (const waiter of [...waitersRef.current]) {
+                if (waiter.matcher(pkt)) {
+                  window.clearTimeout(waiter.timer);
+                  waiter.resolve(pkt);
+                  break;
+                }
+              }
+
+              callbacksRef.current.onIncomingSysex?.(pkt);
+            });
+            return;
+          }
+
+          // If separate MIDI2 is dedicated to SysEx only, ignore performance messages on MIDI2
+          if (portRole === 'midi2' && curOpts.midi2SysexOnly) {
+            return;
+          }
+
+          // Low-latency software MIDI Thru forwarding (excludes SysEx & guards against Out loopback)
+          const activeSysexOutId =
+            curOpts.useSeparateMidi2Out && curOpts.midi2OutputId
+              ? curOpts.midi2OutputId
+              : selectedOutputIdRef.current;
+          if (
+            curOpts.midiThruEnabled &&
+            curOpts.midiThruOutputId &&
+            curOpts.midiThruOutputId !== selectedOutputIdRef.current &&
+            curOpts.midiThruOutputId !== activeSysexOutId
+          ) {
+            const thruPort = access.outputs.get(curOpts.midiThruOutputId);
+            if (thruPort) {
+              try {
+                thruPort.send(data);
+              } catch {
+                // Ignore transient thru send errors during hot-unplug
+              }
+            }
+          }
+
+          const status = data[0] & 0xf0;
+          const channel = (data[0] & 0x0f) + 1;
+          const d1 = data[1] ?? 0;
+          const d2 = data[2] ?? 0;
+          const portSuffix = portRole === 'midi2' ? ' [MIDI2]' : '';
+
+          if (status === 0x90 && d2 > 0) {
+            appendLog({
+              direction: 'in',
+              type: 'note',
+              channel,
+              note: d1,
+              velocity: d2,
+              byteLength: data.length,
+              summary: `Note On #${d1} (vel ${d2})${portSuffix}`,
+              rawHex: formatBytesHex(data),
+            });
+            callbacksRef.current.onIncomingNote?.(channel, d1, d2);
+          } else if (status === 0x80 || (status === 0x90 && d2 === 0)) {
+            appendLog({
+              direction: 'in',
+              type: 'note_off',
+              channel,
+              note: d1,
+              velocity: d2,
+              byteLength: data.length,
+              summary: `Note Off #${d1}${portSuffix}`,
+              rawHex: formatBytesHex(data),
+            });
+          } else if (status === 0xb0) {
+            const isTriggeredInCc = d1 === MD_CC_TRIGGERED_IN && d2 <= 55;
+            const triggeredPadId = d2 === 0 ? 1 : d2;
+            appendLog({
+              direction: 'in',
+              type: 'cc',
+              channel,
+              cc: d1,
+              ccValue: d2,
+              byteLength: data.length,
+              summary: isTriggeredInCc
+                ? `Triggered Input #${triggeredPadId} (CC #${d1} = ${d2})${portSuffix}`
+                : `CC #${d1} = ${d2}${portSuffix}`,
+              rawHex: formatBytesHex(data),
+            });
+            if (isTriggeredInCc) {
+              callbacksRef.current.onTriggeredInput?.(triggeredPadId, 'cc');
+            }
+            callbacksRef.current.onIncomingCC?.(channel, d1, d2);
+          } else if (status === 0xa0) {
+            appendLog({
+              direction: 'in',
+              type: 'aftertouch',
+              channel,
+              note: d1,
+              velocity: d2,
+              byteLength: data.length,
+              summary:
+                d2 > 0
+                  ? `Choke / PolyAT #${d1} (pressure ${d2})${portSuffix}`
+                  : `Choke Release #${d1}${portSuffix}`,
+              rawHex: formatBytesHex(data),
+            });
+          } else if (status === 0xd0) {
+            appendLog({
+              direction: 'in',
+              type: 'aftertouch',
+              channel,
+              velocity: d1,
+              byteLength: data.length,
+              summary: `Channel Pressure (${d1})${portSuffix}`,
+              rawHex: formatBytesHex(data),
+            });
+          } else if (status === 0xc0) {
+            appendLog({
+              direction: 'in',
+              type: 'program',
+              channel,
+              program: d1,
+              byteLength: data.length,
+              summary: `Program Change #${d1}${portSuffix}`,
+              rawHex: formatBytesHex(data),
+            });
+          }
+        };
+
+      access.inputs.forEach((input) => {
+        if (input.id === primaryInputId) {
+          input.onmidimessage = buildInputHandler('primary');
+        } else if (midi2Active && input.id === opts.midi2InputId) {
+          input.onmidimessage = buildInputHandler('midi2');
+        } else {
+          input.onmidimessage = null;
+        }
+      });
+    },
+    [appendLog]
+  );
+
+  // Open preselected MIDI In/Out ports directly for unconnected firmware upgrade / recovery
+  // (MDMFX behavior: opens preselected ports without running Version/MCU SysEx identification)
+  const openPreselectedPortsForFirmware = useCallback(async (): Promise<{
+    ok: boolean;
+    message: string;
+    inName?: string;
+    outName?: string;
+  }> => {
+    if (!('requestMIDIAccess' in navigator)) {
+      const msg =
+        'Web MIDI is not supported in this browser. Use Firefox 108+, Chrome, or Edge to upgrade MegaDrum firmware.';
+      setPermissionError(msg);
+      setPermissionIssue('unsupported');
+      return { ok: false, message: msg };
+    }
+
+    setPermissionRequesting(true);
+    try {
+      setPermissionError(null);
+      setPermissionIssue('none');
+      const { access, hasSysex, nextInputs, nextOutputs, chosenIn, chosenOut } =
+        await requestAccessAndRefresh();
+
+      if (!hasSysex) {
+        const msg =
+          'MIDI ports opened WITHOUT SysEx permission. Open in a standalone tab and allow SysEx access to upgrade firmware.';
+        setPermissionError(msg);
+        setPermissionIssue('sysex_blocked');
+        setSysexStatus({ code: 'error', message: msg });
+        return { ok: false, message: msg };
+      }
+
+      if (nextInputs.length === 0 || nextOutputs.length === 0 || !chosenIn || !chosenOut) {
+        const msg =
+          'No MIDI ports found. Power on MegaDrum in bootloader/recovery mode, connect USB MIDI, and click Start again.';
+        setSysexStatus({ code: 'midi_not_open', message: msg });
+        return { ok: false, message: msg };
+      }
+
+      const inPort = access.inputs.get(chosenIn);
+      const outPort = access.outputs.get(chosenOut);
+      if (!inPort || !outPort) {
+        const msg =
+          'Preselected MIDI Input/Output ports could not be opened. Check USB connection or select ports before starting.';
+        setSysexStatus({ code: 'midi_not_open', message: msg });
+        return { ok: false, message: msg };
+      }
+
+      try {
+        await inPort.open();
+        await outPort.open();
+      } catch {
+        // Browsers may implicitly open ports on send / onmidimessage
+      }
+
+      // Update live refs & attach listeners synchronously so frame 1 ACK is never missed
+      firmwarePortModeRef.current = true;
+      connectedRef.current = true;
+      sysexAllowedRef.current = true;
+      selectedInputIdRef.current = chosenIn;
+      selectedOutputIdRef.current = chosenOut;
+      attachInputHandlers(access, chosenIn, transportOptionsRef.current);
+      setConnected(true);
+
+      const inName = inPort.name || 'MIDI Input';
+      const outName = outPort.name || 'MIDI Output';
+      const okMsg = `Opened preselected MIDI ports for firmware upgrade (${inName} / ${outName})`;
+      setSysexStatus({ code: 'working', message: okMsg });
+      appendLog({
+        direction: 'in',
+        type: 'system',
+        summary: okMsg,
+        rawHex: '--',
+      });
+      return { ok: true, message: okMsg, inName, outName };
+    } catch (err) {
+      const formatted = formatMidiAccessError(err);
+      if (formatted.isAddonError) {
+        addonRetryOnFocusRef.current = true;
+      }
+      setPermissionError(formatted.message);
+      setPermissionIssue(formatted.issue);
+      setPermissionAttemptCount((c) => c + 1);
+      setSysexStatus({ code: 'error', message: formatted.message });
+      appendLog({
+        direction: 'in',
+        type: 'error',
+        summary: formatted.message,
+        rawHex: '--',
+      });
+      return { ok: false, message: formatted.message };
+    } finally {
+      setPermissionRequesting(false);
+    }
+  }, [appendLog, attachInputHandlers, formatMidiAccessError, requestAccessAndRefresh]);
+
   useEffect(() => {
     const access = accessRef.current;
     if (!access || !connected) return;
-
-    const midi2Active =
-      transportOptions.useSeparateMidi2In &&
-      Boolean(transportOptions.midi2InputId) &&
-      transportOptions.midi2InputId !== selectedInputId &&
-      access.inputs.has(transportOptions.midi2InputId);
-
-    const buildInputHandler =
-      (portRole: 'primary' | 'midi2') => (ev: MIDIMessageEvent) => {
-        const data = ev.data;
-        if (!data || data.length === 0) return;
-        const curOpts = transportOptionsRef.current;
-
-        if (data[0] === SYSEX_START) {
-          // If separate MIDI2 is dedicated to SysEx, ignore SysEx arriving on Primary when MIDI2 is open
-          if (portRole === 'primary' && midi2Active && curOpts.midi2SysexOnly) {
-            return;
-          }
-          const packets = splitSysexStream(data);
-          packets.forEach((pkt) => {
-            const cmdName =
-              pkt.length >= 4 && pkt[1] === MD_SYSEX
-                ? MD_SYSEX_NAMES[pkt[3]] || `Cmd 0x${pkt[3].toString(16)}`
-                : 'Bootloader/SysEx';
-            appendLog({
-              direction: 'in',
-              type: 'sysex',
-              byteLength: pkt.length,
-              summary: `SysEx In${portRole === 'midi2' ? ' [MIDI2]' : ''}: ${cmdName} (${pkt.length}B)`,
-              rawHex: formatBytesHex(pkt),
-            });
-
-            // Notify any waiting SysEx transaction first
-            for (const waiter of [...waitersRef.current]) {
-              if (waiter.matcher(pkt)) {
-                window.clearTimeout(waiter.timer);
-                waiter.resolve(pkt);
-                break;
-              }
-            }
-
-            callbacksRef.current.onIncomingSysex?.(pkt);
-          });
-          return;
-        }
-
-        // If separate MIDI2 is dedicated to SysEx only, ignore performance messages on MIDI2
-        if (portRole === 'midi2' && curOpts.midi2SysexOnly) {
-          return;
-        }
-
-        // Low-latency software MIDI Thru forwarding (excludes SysEx & guards against Out loopback)
-        const activeSysexOutId =
-          curOpts.useSeparateMidi2Out && curOpts.midi2OutputId
-            ? curOpts.midi2OutputId
-            : selectedOutputIdRef.current;
-        if (
-          curOpts.midiThruEnabled &&
-          curOpts.midiThruOutputId &&
-          curOpts.midiThruOutputId !== selectedOutputIdRef.current &&
-          curOpts.midiThruOutputId !== activeSysexOutId
-        ) {
-          const thruPort = access.outputs.get(curOpts.midiThruOutputId);
-          if (thruPort) {
-            try {
-              thruPort.send(data);
-            } catch {
-              // Ignore transient thru send errors during hot-unplug
-            }
-          }
-        }
-
-        const status = data[0] & 0xf0;
-        const channel = (data[0] & 0x0f) + 1;
-        const d1 = data[1] ?? 0;
-        const d2 = data[2] ?? 0;
-        const portSuffix = portRole === 'midi2' ? ' [MIDI2]' : '';
-
-        if (status === 0x90 && d2 > 0) {
-          appendLog({
-            direction: 'in',
-            type: 'note',
-            channel,
-            note: d1,
-            velocity: d2,
-            byteLength: data.length,
-            summary: `Note On #${d1} (vel ${d2})${portSuffix}`,
-            rawHex: formatBytesHex(data),
-          });
-          callbacksRef.current.onIncomingNote?.(channel, d1, d2);
-        } else if (status === 0x80 || (status === 0x90 && d2 === 0)) {
-          appendLog({
-            direction: 'in',
-            type: 'note_off',
-            channel,
-            note: d1,
-            velocity: d2,
-            byteLength: data.length,
-            summary: `Note Off #${d1}${portSuffix}`,
-            rawHex: formatBytesHex(data),
-          });
-        } else if (status === 0xb0) {
-          const isTriggeredInCc = d1 === MD_CC_TRIGGERED_IN && d2 <= 55;
-          const triggeredPadId = d2 === 0 ? 1 : d2;
-          appendLog({
-            direction: 'in',
-            type: 'cc',
-            channel,
-            cc: d1,
-            ccValue: d2,
-            byteLength: data.length,
-            summary: isTriggeredInCc
-              ? `Triggered Input #${triggeredPadId} (CC #${d1} = ${d2})${portSuffix}`
-              : `CC #${d1} = ${d2}${portSuffix}`,
-            rawHex: formatBytesHex(data),
-          });
-          if (isTriggeredInCc) {
-            callbacksRef.current.onTriggeredInput?.(triggeredPadId, 'cc');
-          }
-          callbacksRef.current.onIncomingCC?.(channel, d1, d2);
-        } else if (status === 0xa0) {
-          appendLog({
-            direction: 'in',
-            type: 'aftertouch',
-            channel,
-            note: d1,
-            velocity: d2,
-            byteLength: data.length,
-            summary:
-              d2 > 0
-                ? `Choke / PolyAT #${d1} (pressure ${d2})${portSuffix}`
-                : `Choke Release #${d1}${portSuffix}`,
-            rawHex: formatBytesHex(data),
-          });
-        } else if (status === 0xd0) {
-          appendLog({
-            direction: 'in',
-            type: 'aftertouch',
-            channel,
-            velocity: d1,
-            byteLength: data.length,
-            summary: `Channel Pressure (${d1})${portSuffix}`,
-            rawHex: formatBytesHex(data),
-          });
-        } else if (status === 0xc0) {
-          appendLog({
-            direction: 'in',
-            type: 'program',
-            channel,
-            program: d1,
-            byteLength: data.length,
-            summary: `Program Change #${d1}${portSuffix}`,
-            rawHex: formatBytesHex(data),
-          });
-        }
-      };
-
-    access.inputs.forEach((input) => {
-      if (input.id === selectedInputId) {
-        input.onmidimessage = buildInputHandler('primary');
-      } else if (midi2Active && input.id === transportOptions.midi2InputId) {
-        input.onmidimessage = buildInputHandler('midi2');
-      } else {
-        input.onmidimessage = null;
-      }
-    });
+    attachInputHandlers(access, selectedInputId, transportOptions);
   }, [
-    appendLog,
+    attachInputHandlers,
     connected,
     selectedInputId,
-    transportOptions.midi2InputId,
-    transportOptions.useSeparateMidi2In,
+    transportOptions,
   ]);
 
   const sendRawSysex = useCallback(
-    (packet: Uint8Array, label?: string): { sent: boolean; error?: string } => {
+    (
+      packet: Uint8Array,
+      label?: string,
+      opts?: { forcePrimaryPort?: boolean }
+    ): { sent: boolean; error?: string } => {
       const access = accessRef.current;
-      if (!access || !connected) {
+      if (!access || !connectedRef.current) {
         return {
           sent: false,
           error: 'MIDI is not open. Click Connect MIDI and select your MegaDrum ports.',
         };
       }
-      if (!sysexAllowed) {
+      if (!sysexAllowedRef.current) {
         return {
           sent: false,
           error: 'SysEx permission is disabled in this browser context.',
         };
       }
       const curOpts = transportOptionsRef.current;
+      const activeInId = selectedInputIdRef.current;
+      const activeOutId = selectedOutputIdRef.current;
+      const forcePrimary = Boolean(opts?.forcePrimaryPort || firmwarePortModeRef.current);
       const useMidi2Out =
+        !forcePrimary &&
         curOpts.useSeparateMidi2Out &&
         Boolean(curOpts.midi2OutputId) &&
         access.outputs.has(curOpts.midi2OutputId);
-      const effectiveOutId = useMidi2Out ? curOpts.midi2OutputId : selectedOutputId;
+      const effectiveOutId = useMidi2Out ? curOpts.midi2OutputId : activeOutId;
       const outPort = access.outputs.get(effectiveOutId);
       const inPort =
-        access.inputs.get(selectedInputId) ||
-        (curOpts.useSeparateMidi2In && curOpts.midi2InputId
+        access.inputs.get(activeInId) ||
+        (!forcePrimary && curOpts.useSeparateMidi2In && curOpts.midi2InputId
           ? access.inputs.get(curOpts.midi2InputId)
           : undefined);
       if (!outPort || !inPort) {
@@ -1176,7 +1378,7 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
         return { sent: false, error: msg };
       }
     },
-    [appendLog, connected, selectedInputId, selectedOutputId, sysexAllowed]
+    [appendLog]
   );
 
   // Sequential queued SysEx transaction runner with retries, configurable delay & clear timeout detection
@@ -1377,7 +1579,7 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
         return pkt.length >= 3 && pkt[0] === SYSEX_START && pkt[pkt.length - 1] === SYSEX_END;
       }, timeoutMs);
 
-      const sendRes = sendRawSysex(packet, label);
+      const sendRes = sendRawSysex(packet, label, { forcePrimaryPort: true });
       if (!sendRes.sent) {
         return 'midi_not_open';
       }
@@ -1441,6 +1643,8 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
     setSelectedInputId,
     selectedOutputId,
     setSelectedOutputId,
+    lastUsedInputName,
+    lastUsedOutputName,
     transportOptions,
     updateTransportOptions,
     resetTransportOptions,
@@ -1451,6 +1655,7 @@ export function useWebMidi(options: UseWebMidiOptions = {}) {
     scanPorts,
     connect,
     disconnect,
+    openPreselectedPortsForFirmware,
     sendSysex,
     runSysexQueue,
     sendFirmwareFrameWithAck,

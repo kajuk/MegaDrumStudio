@@ -3539,6 +3539,17 @@ export default function App() {
           onExportJson={handleExportJson}
           onOpenPartialConfig={handleOpenPartialConfig}
           onQueryHardware={handleQueryHardware}
+          preselectedInputName={
+            midi.inputs.find((i) => i.id === midi.selectedInputId)?.name ||
+            midi.lastUsedInputName
+          }
+          preselectedOutputName={
+            midi.outputs.find((o) => o.id === midi.selectedOutputId)?.name ||
+            midi.lastUsedOutputName
+          }
+          onOpenMidiOptions={() => setMidiOptionsModalOpen(true)}
+          onOpenPreselectedPortsForFirmware={midi.openPreselectedPortsForFirmware}
+          onCloseTemporaryMidiPorts={midi.disconnect}
           onSendBootloaderEnter={midi.sendSysex}
           onSendFirmwareFrameWithAck={midi.sendFirmwareFrameWithAck}
           onNotice={(msg) => showNotice(msg)}

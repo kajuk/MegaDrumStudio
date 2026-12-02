@@ -37,6 +37,16 @@ interface SysexMonitorViewProps {
   onExportJson: () => void;
   onOpenPartialConfig?: (mode: 'import' | 'export') => void;
   onQueryHardware: () => void;
+  preselectedInputName: string;
+  preselectedOutputName: string;
+  onOpenMidiOptions?: () => void;
+  onOpenPreselectedPortsForFirmware: () => Promise<{
+    ok: boolean;
+    message: string;
+    inName?: string;
+    outName?: string;
+  }>;
+  onCloseTemporaryMidiPorts: () => void;
   onSendBootloaderEnter: (packet: Uint8Array, label: string) => boolean;
   onSendFirmwareFrameWithAck: (
     packet: Uint8Array,
@@ -67,6 +77,11 @@ export const SysexMonitorView: React.FC<SysexMonitorViewProps> = ({
   onExportJson,
   onOpenPartialConfig,
   onQueryHardware,
+  preselectedInputName,
+  preselectedOutputName,
+  onOpenMidiOptions,
+  onOpenPreselectedPortsForFirmware,
+  onCloseTemporaryMidiPorts,
   onSendBootloaderEnter,
   onSendFirmwareFrameWithAck,
   onNotice,
@@ -249,11 +264,16 @@ export const SysexMonitorView: React.FC<SysexMonitorViewProps> = ({
         {subTab === 'firmware' ? (
           <FirmwareUpgradePanel
             midiConnected={midiConnected}
+            preselectedInputName={preselectedInputName}
+            preselectedOutputName={preselectedOutputName}
             chainId={config.chainId}
             mcuTypeId={displayMcuId}
             configuredInputs={config.global.maxInputs}
             currentVersion={displayVersion}
             onQueryHardware={onQueryHardware}
+            onOpenMidiOptions={onOpenMidiOptions}
+            onOpenPreselectedPortsForFirmware={onOpenPreselectedPortsForFirmware}
+            onCloseTemporaryMidiPorts={onCloseTemporaryMidiPorts}
             onSendBootloaderEnter={onSendBootloaderEnter}
             onSendFirmwareFrameWithAck={onSendFirmwareFrameWithAck}
             onBackupMds={onExportMds}
