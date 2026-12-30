@@ -1375,8 +1375,10 @@ export function parseMds(text: string, fallback: MegaDrumConfig): MegaDrumConfig
 
 export type MegaDrumMcuId =
   | 'STM32f'
-  | 'GD32f'
+  | 'STM32g'
+  | 'STM32e'
   | 'STM32d'
+  | 'STM32c'
   | 'STM32b'
   | 'STM32a'
   | 'ATmega1284'
@@ -1402,13 +1404,210 @@ export const MCU_TARGETS: {
   flashKb: number;
 }[] = [
   { id: 'STM32f', label: 'STM32f (STM32F446RE / RC)', arch: 'ARM', flashKb: 512 },
-  { id: 'GD32f', label: 'GD32f (GD32F405)', arch: 'ARM', flashKb: 512 },
+  { id: 'STM32g', label: 'STM32g (GD32F405 / STM32F405)', arch: 'ARM', flashKb: 512 },
   { id: 'STM32d', label: 'STM32d (STM32F205RC)', arch: 'ARM', flashKb: 256 },
+  { id: 'STM32e', label: 'STM32e (STM32F205LITE)', arch: 'ARM', flashKb: 256 },
+  { id: 'STM32c', label: 'STM32c (STM32F205RB)', arch: 'ARM', flashKb: 128 },
   { id: 'STM32b', label: 'STM32b (STM32F103RC)', arch: 'ARM', flashKb: 256 },
-  { id: 'STM32a', label: 'STM32a (STM32F103RB)', arch: 'ARM', flashKb: 128 },
+  { id: 'STM32a', label: 'STM32a (STM32F103RB / VB)', arch: 'ARM', flashKb: 128 },
   { id: 'ATmega1284', label: 'ATmega1284p (AVR)', arch: 'AVR', flashKb: 128 },
   { id: 'ATmega644', label: 'ATmega644p (AVR)', arch: 'AVR', flashKb: 64 },
 ];
+
+export function getExpectedFirmwareMcuForHardware(
+  mcuTypeId: number | null | undefined
+): MegaDrumMcuId | null {
+  switch (mcuTypeId) {
+    case 1:
+      return 'ATmega644'; // Atmega644
+    case 2:
+      return 'ATmega1284'; // Atmega1284
+    case 3:
+    case 4:
+      return 'STM32a'; // STM32F103VBT6 / STM32F103RBT6
+    case 5:
+      return 'STM32b'; // STM32F103RCT6
+    case 6:
+      return 'STM32c'; // STM32F205RBT6
+    case 7:
+    case 9:
+      return 'STM32d'; // STM32F205RCT6 / STM32F205TEST1
+    case 8:
+      return 'STM32e'; // STM32F205LITE
+    case 10:
+    case 11:
+      return 'STM32f'; // STM32F446RCT6 / STM32F446RET6
+    case 12:
+    case 13:
+      return 'STM32g'; // STM32F405RGT6 / GD32F405RGT6
+    default:
+      return null;
+  }
+}
+
+export interface FirmwareCompatibilityIssue {
+  severity: 'critical' | 'warning';
+  code:
+    | 'hardware_mcu_mismatch'
+    | 'target_hardware_mismatch'
+    | 'target_image_mismatch'
+    | 'unknown_image_mcu'
+    | 'version_same'
+    | 'version_downgrade'
+    | 'inputs_mismatch';
+  title: string;
+  detail: string;
+}
+
+export interface FirmwareCompatibilityReport {
+  expectedHardwareMcu: MegaDrumMcuId | null;
+  detectedMcuName: string;
+  issues: FirmwareCompatibilityIssue[];
+  hasCritical: boolean;
+  hasWarnings: boolean;
+  isVerifiedCompatible: boolean;
+}
+
+export function checkFirmwareCompatibility(params: {
+  metadata: FirmwareMetadata | null;
+  targetMcu: MegaDrumMcuId;
+  midiConnected: boolean;
+  detectedMcuTypeId: number;
+  currentVersion: string;
+  configuredInputs: number;
+}): FirmwareCompatibilityReport {
+  const {
+    metadata,
+    targetMcu,
+    midiConnected,
+    detectedMcuTypeId,
+    currentVersion,
+    configuredInputs,
+  } = params;
+
+  const detectedMcuName =
+    midiConnected && detectedMcuTypeId > 0
+      ? MD_MCU_TYPES[detectedMcuTypeId] || `Unknown (${detectedMcuTypeId})`
+      : 'Unknown';
+  const expectedHardwareMcu =
+    midiConnected && detectedMcuTypeId > 0
+      ? getExpectedFirmwareMcuForHardware(detectedMcuTypeId)
+      : null;
+
+  const issues: FirmwareCompatibilityIssue[] = [];
+
+  if (metadata) {
+    // 1. Connected hardware MCU vs. firmware image MCU
+    if (expectedHardwareMcu) {
+      if (metadata.mcu === 'Unknown') {
+        issues.push({
+          severity: 'warning',
+          code: 'unknown_image_mcu',
+          title: 'Cannot Verify Image MCU from Filename',
+          detail: `Could not identify the target MCU from "${metadata.filename}". Connected MegaDrum is ${detectedMcuName} (expects ${expectedHardwareMcu} firmware) — confirm the file matches before flashing.`,
+        });
+      } else if (metadata.mcu !== expectedHardwareMcu) {
+        issues.push({
+          severity: 'critical',
+          code: 'hardware_mcu_mismatch',
+          title: 'MCU Mismatch with Connected MegaDrum',
+          detail: `Connected hardware is ${detectedMcuName} (expects ${expectedHardwareMcu}), but the selected file is built for ${metadata.mcu}. Flashing firmware for the wrong MCU will fail or leave MegaDrum stuck in bootloader mode.`,
+        });
+      }
+    } else if (metadata.mcu === 'Unknown') {
+      issues.push({
+        severity: 'warning',
+        code: 'unknown_image_mcu',
+        title: 'Cannot Verify Image MCU from Filename',
+        detail: `Could not identify the target MCU from "${metadata.filename}". Confirm the image matches your MegaDrum MCU (${targetMcu}) before flashing.`,
+      });
+    }
+
+    // 2. Connected hardware MCU vs. manually selected Target MCU dropdown
+    if (expectedHardwareMcu && targetMcu !== expectedHardwareMcu) {
+      issues.push({
+        severity: 'critical',
+        code: 'target_hardware_mismatch',
+        title: 'Selected Target MCU Differs from Connected Hardware',
+        detail: `Selected target MCU is ${targetMcu}, but the connected MegaDrum reports ${detectedMcuName} (${expectedHardwareMcu}).`,
+      });
+    }
+
+    // 3. Firmware image MCU vs. selected Target MCU dropdown (when not already covered by hardware mismatch)
+    if (
+      metadata.mcu !== 'Unknown' &&
+      metadata.mcu !== targetMcu &&
+      (!expectedHardwareMcu || metadata.mcu === expectedHardwareMcu)
+    ) {
+      const imgArch = MCU_TARGETS.find((m) => m.id === metadata.mcu)?.arch;
+      const targetArch = MCU_TARGETS.find((m) => m.id === targetMcu)?.arch;
+      issues.push({
+        severity: imgArch && targetArch && imgArch !== targetArch ? 'critical' : 'warning',
+        code: 'target_image_mismatch',
+        title: 'Image MCU Differs from Selected Target',
+        detail: `Firmware file targets ${metadata.mcu}, while Target MCU is set to ${targetMcu}.`,
+      });
+    }
+
+    // 4. Version comparison (same version or downgrade)
+    const cleanCurrentVer = currentVersion.replace(/[^0-9]/g, '');
+    const cleanFileVer = metadata.buildDate ? metadata.buildDate.replace(/[^0-9]/g, '') : '';
+    if (
+      midiConnected &&
+      cleanCurrentVer.length === 8 &&
+      cleanFileVer.length === 8
+    ) {
+      if (cleanFileVer === cleanCurrentVer) {
+        issues.push({
+          severity: 'warning',
+          code: 'version_same',
+          title: 'Same Firmware Version Already Installed',
+          detail: `MegaDrum is already running firmware ${cleanCurrentVer}, which matches the loaded file (${cleanFileVer}).`,
+        });
+      } else if (cleanFileVer < cleanCurrentVer) {
+        issues.push({
+          severity: 'warning',
+          code: 'version_downgrade',
+          title: 'Firmware Downgrade Detected',
+          detail: `Loaded image (${cleanFileVer}) is older than the currently installed firmware (${cleanCurrentVer}).`,
+        });
+      }
+    }
+
+    // 5. Input count check
+    if (metadata.inputs !== null && metadata.inputs !== configuredInputs) {
+      issues.push({
+        severity: 'warning',
+        code: 'inputs_mismatch',
+        title: 'Firmware Input Count Differs',
+        detail:
+          metadata.inputs < configuredInputs
+            ? `Firmware image supports up to ${metadata.inputs} inputs, which is fewer than your current Global Max Inputs (${configuredInputs}).`
+            : `Firmware image supports ${metadata.inputs} inputs while Global Max Inputs is currently ${configuredInputs}.`,
+      });
+    }
+  }
+
+  const hasCritical = issues.some((i) => i.severity === 'critical');
+  const hasWarnings = issues.some((i) => i.severity === 'warning');
+  const isVerifiedCompatible = Boolean(
+    metadata &&
+      midiConnected &&
+      expectedHardwareMcu &&
+      metadata.mcu === expectedHardwareMcu &&
+      targetMcu === expectedHardwareMcu &&
+      !hasCritical
+  );
+
+  return {
+    expectedHardwareMcu,
+    detectedMcuName,
+    issues,
+    hasCritical,
+    hasWarnings,
+    isVerifiedCompatible,
+  };
+}
 
 export function computeCrc32(bytes: Uint8Array): string {
   let crc = 0xffffffff;
@@ -1497,8 +1696,11 @@ export function parseFirmwareFilename(filename: string, rawBytes: Uint8Array): F
   const lower = filename.toLowerCase();
   let mcu: MegaDrumMcuId = 'Unknown';
   if (lower.includes('stm32f')) mcu = 'STM32f';
-  else if (lower.includes('gd32f')) mcu = 'GD32f';
+  else if (lower.includes('stm32g') || lower.includes('gd32f') || lower.includes('gd32'))
+    mcu = 'STM32g';
+  else if (lower.includes('stm32e')) mcu = 'STM32e';
   else if (lower.includes('stm32d')) mcu = 'STM32d';
+  else if (lower.includes('stm32c')) mcu = 'STM32c';
   else if (lower.includes('stm32b')) mcu = 'STM32b';
   else if (lower.includes('stm32a')) mcu = 'STM32a';
   else if (lower.includes('1284')) mcu = 'ATmega1284';

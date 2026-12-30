@@ -2673,6 +2673,192 @@ export default function App() {
     );
   }, [executeQueue]);
 
+  const handlePostUpgradeReconnectAndVerify = useCallback(
+    async (options: {
+      shouldAbort: () => boolean;
+      onStatus: (msg: string) => void;
+      initialWaitMs?: number;
+    }): Promise<{
+      ok: boolean;
+      aborted?: boolean;
+      version?: string;
+      mcuTypeId?: number;
+      mcuName?: string;
+      message: string;
+    }> => {
+      const { shouldAbort, onStatus, initialWaitMs = 3000 } = options;
+
+      const sleepAbortable = async (ms: number): Promise<boolean> => {
+        const steps = Math.max(1, Math.ceil(ms / 100));
+        for (let s = 0; s < steps; s++) {
+          if (shouldAbort()) return false;
+          await new Promise((r) => window.setTimeout(r, 100));
+        }
+        return !shouldAbort();
+      };
+
+      // Firmware just upgraded — clear previous sync snapshot & hardware identity until re-queried
+      pendingIdentifyPopupRef.current = false;
+      setConnectionPopup(null);
+      setAutoSyncPromptOpen(false);
+      setModuleSnapshot(createEmptySyncSnapshot());
+      setDetectedHardware({ version: null, mcuTypeId: null });
+
+      if (initialWaitMs > 0) {
+        onStatus(
+          `Firmware written — waiting ${(initialWaitMs / 1000).toFixed(1)}s for MegaDrum to reboot...`
+        );
+        if (midiRef.current.connected) {
+          midiRef.current.disconnect();
+        }
+        const okWait = await sleepAbortable(initialWaitMs);
+        if (!okWait) {
+          return {
+            ok: false,
+            aborted: true,
+            message: 'Post-upgrade reconnect cancelled.',
+          };
+        }
+      }
+
+      const maxAttempts = 4;
+      const ch = configRef.current.chainId;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (shouldAbort()) {
+          return {
+            ok: false,
+            aborted: true,
+            message: 'Post-upgrade reconnect cancelled.',
+          };
+        }
+
+        onStatus(
+          `Reconnecting MIDI & querying new firmware version (attempt ${attempt}/${maxAttempts})...`
+        );
+
+        const connRes = await midiRef.current.connect();
+        if (shouldAbort()) {
+          return {
+            ok: false,
+            aborted: true,
+            message: 'Post-upgrade reconnect cancelled.',
+          };
+        }
+
+        if (connRes.ok) {
+          const okStabilize = await sleepAbortable(500);
+          if (!okStabilize) {
+            return {
+              ok: false,
+              aborted: true,
+              message: 'Post-upgrade reconnect cancelled.',
+            };
+          }
+
+          if (midiRef.current.connectionPhase === 'connected') {
+            inBatchRef.current = true;
+            const res = await midiRef.current.runSysexQueue(
+              [
+                {
+                  kind: 'request',
+                  packet: buildRequestVersionSysex(ch),
+                  expectedCmd: MD_SYSEX_CMD.VERSION,
+                  label: 'Post-Upgrade Firmware Version',
+                },
+                {
+                  kind: 'request',
+                  packet: buildRequestMcuSysex(ch),
+                  expectedCmd: MD_SYSEX_CMD.MCU_TYPE,
+                  label: 'Post-Upgrade MCU Type',
+                },
+                {
+                  kind: 'request',
+                  packet: buildRequestConfigCountSysex(ch),
+                  expectedCmd: MD_SYSEX_CMD.CONFIG_COUNT,
+                  label: 'EEPROM Config Count',
+                },
+                {
+                  kind: 'request',
+                  packet: buildRequestConfigCurrentSysex(ch),
+                  expectedCmd: MD_SYSEX_CMD.CONFIG_CURRENT,
+                  label: 'Active EEPROM Slot',
+                },
+              ],
+              { maxRetries: 2, timeoutMs: 1200, abortOnFirstTimeout: true }
+            );
+            inBatchRef.current = false;
+
+            if (shouldAbort()) {
+              return {
+                ok: false,
+                aborted: true,
+                message: 'Post-upgrade reconnect cancelled.',
+              };
+            }
+
+            if (res.ok) {
+              let fwVersion = 'Unknown';
+              let mcuId = 0;
+              let updatedCfg = configRef.current;
+              for (const pkt of res.responses) {
+                const decoded = applyIncomingSysexPacket(pkt, updatedCfg);
+                if (decoded?.cmd === MD_SYSEX_CMD.VERSION) {
+                  fwVersion = decoded.updated.version;
+                  updatedCfg = decoded.updated;
+                } else if (decoded?.cmd === MD_SYSEX_CMD.MCU_TYPE) {
+                  mcuId = decoded.updated.mcuTypeId;
+                  updatedCfg = decoded.updated;
+                } else if (
+                  decoded?.cmd === MD_SYSEX_CMD.CONFIG_COUNT ||
+                  decoded?.cmd === MD_SYSEX_CMD.CONFIG_CURRENT
+                ) {
+                  updatedCfg = decoded.updated;
+                }
+              }
+              configRef.current = updatedCfg;
+              skipHistoryRef.current = true;
+              setConfig(updatedCfg);
+              setDetectedHardware({
+                version: fwVersion !== 'Unknown' ? fwVersion : null,
+                mcuTypeId: mcuId > 0 ? mcuId : null,
+              });
+              const mcuName = MD_MCU_TYPES[mcuId] || `Unknown (${mcuId})`;
+              return {
+                ok: true,
+                version: fwVersion,
+                mcuTypeId: mcuId,
+                mcuName,
+                message: `Reconnected & verified: FW ${fwVersion} · ${mcuName}`,
+              };
+            }
+          }
+        }
+
+        if (attempt < maxAttempts) {
+          onStatus(
+            `Waiting for MegaDrum reboot to finish (retry ${attempt + 1}/${maxAttempts})...`
+          );
+          const okRetryWait = await sleepAbortable(2000);
+          if (!okRetryWait) {
+            return {
+              ok: false,
+              aborted: true,
+              message: 'Post-upgrade reconnect cancelled.',
+            };
+          }
+        }
+      }
+
+      return {
+        ok: false,
+        message:
+          'Firmware transfer finished, but MegaDrum has not responded yet. Wait a moment or power-cycle MegaDrum, then click Reconnect & Verify Version.',
+      };
+    },
+    []
+  );
+
   const handleQueryConfigCurrent = useCallback(async () => {
     const ch = configRef.current.chainId;
     await executeQueue(
@@ -3562,6 +3748,7 @@ export default function App() {
           onCloseTemporaryMidiPorts={midi.disconnect}
           onSendBootloaderEnter={midi.sendSysex}
           onSendFirmwareFrameWithAck={midi.sendFirmwareFrameWithAck}
+          onPostUpgradeReconnectAndVerify={handlePostUpgradeReconnectAndVerify}
           onNotice={(msg) => showNotice(msg)}
         />
       )}

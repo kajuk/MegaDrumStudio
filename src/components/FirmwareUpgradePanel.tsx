@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -6,19 +6,34 @@ import {
   Download,
   FileCode2,
   Play,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Square,
   Upload,
+  X,
 } from 'lucide-react';
 import { MD_MCU_TYPES } from '../types/megadrum';
 import {
   buildBootloaderEnterPacket,
+  checkFirmwareCompatibility,
   decodeMegaDrumBinBuffer,
   FirmwareMetadata,
+  getExpectedFirmwareMcuForHardware,
   MCU_TARGETS,
   MegaDrumMcuId,
   parseFirmwareFilename,
 } from '../utils/sysex';
+
+interface PostUpgradeVerifyResult {
+  ok: boolean;
+  aborted?: boolean;
+  version?: string;
+  mcuTypeId?: number;
+  mcuName?: string;
+  message: string;
+}
 
 interface FirmwareUpgradePanelProps {
   midiConnected: boolean;
@@ -43,6 +58,11 @@ interface FirmwareUpgradePanelProps {
     label: string,
     timeoutMs?: number
   ) => Promise<'ok' | 'crc' | 'read' | 'timeout' | 'midi_not_open'>;
+  onPostUpgradeReconnectAndVerify: (options: {
+    shouldAbort: () => boolean;
+    onStatus: (msg: string) => void;
+    initialWaitMs?: number;
+  }) => Promise<PostUpgradeVerifyResult>;
   onBackupMds: () => void;
   onNotice: (msg: string) => void;
 }
@@ -52,11 +72,14 @@ type FlashStage =
   | 'opening_midi'
   | 'bootloader'
   | 'flashing'
+  | 'reconnecting'
   | 'completed'
   | 'aborted'
   | 'error';
 
 type InstructionTab = 'recovery' | 'arm_connected';
+
+const AUTO_RECONNECT_STORAGE_KEY = 'megadrum_studio_fw_auto_reconnect_v1';
 
 export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
   midiConnected,
@@ -72,6 +95,7 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
   onCloseTemporaryMidiPorts,
   onSendBootloaderEnter,
   onSendFirmwareFrameWithAck,
+  onPostUpgradeReconnectAndVerify,
   onBackupMds,
   onNotice,
 }) => {
@@ -87,6 +111,23 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
   const [statusMessage, setStatusMessage] = useState<string>('Ready');
   const [progressIdx, setProgressIdx] = useState<number>(0);
   const [totalBlocks, setTotalBlocks] = useState<number>(0);
+  const [autoReconnectAfterFlash, setAutoReconnectAfterFlash] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(AUTO_RECONNECT_STORAGE_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [compatConfirmOpen, setCompatConfirmOpen] = useState<boolean>(false);
+  const [criticalOverrideChecked, setCriticalOverrideChecked] = useState<boolean>(false);
+  const [postVerifyInfo, setPostVerifyInfo] = useState<{
+    verified: boolean;
+    previousVersion: string | null;
+    newVersion?: string;
+    mcuName?: string;
+    message: string;
+  } | null>(null);
 
   const selectedMcuInfo = MCU_TARGETS.find((m) => m.id === targetMcu) || MCU_TARGETS[0];
   const isAvr = selectedMcuInfo.arch === 'AVR';
@@ -97,13 +138,63 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
     isRecoveryOrManual ? 'recovery' : 'arm_connected'
   );
 
+  // Persist auto-reconnect preference
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        AUTO_RECONNECT_STORAGE_KEY,
+        autoReconnectAfterFlash ? 'true' : 'false'
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [autoReconnectAfterFlash]);
+
   // Keep instruction view automatically aligned with connection / MCU mode
   useEffect(() => {
     setInstructionTab(isRecoveryOrManual ? 'recovery' : 'arm_connected');
   }, [isRecoveryOrManual]);
 
+  // Auto-select matching Target MCU when connected hardware is detected and no file overrides it
+  useEffect(() => {
+    if (!midiConnected || mcuTypeId <= 0 || metadata) return;
+    const expected = getExpectedFirmwareMcuForHardware(mcuTypeId);
+    if (expected) {
+      setTargetMcu(expected);
+    }
+  }, [midiConnected, mcuTypeId, metadata]);
+
+  // Close compatibility confirmation dialog on Escape
+  useEffect(() => {
+    if (!compatConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCompatConfirmOpen(false);
+        setCriticalOverrideChecked(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [compatConfirmOpen]);
+
+  const compatibility = useMemo(
+    () =>
+      checkFirmwareCompatibility({
+        metadata,
+        targetMcu,
+        midiConnected,
+        detectedMcuTypeId: mcuTypeId,
+        currentVersion,
+        configuredInputs,
+      }),
+    [metadata, targetMcu, midiConnected, mcuTypeId, currentVersion, configuredInputs]
+  );
+
   const isRunning =
-    stage === 'opening_midi' || stage === 'bootloader' || stage === 'flashing';
+    stage === 'opening_midi' ||
+    stage === 'bootloader' ||
+    stage === 'flashing' ||
+    stage === 'reconnecting';
 
   const handleLoadFirmware = async (file: File) => {
     if (!file.name.toLowerCase().endsWith('.bin')) {
@@ -124,7 +215,14 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
     setFirmwareBytes(buf);
     setFrames(decoded.frames);
     setMetadata(meta);
-    if (meta.mcu !== 'Unknown') {
+    setPostVerifyInfo(null);
+    // When disconnected (or MCU unknown), align target dropdown to the loaded file's MCU.
+    // When connected to an identified MCU, keep target aligned to detected hardware so mismatch is obvious.
+    const detectedExpected =
+      midiConnected && mcuTypeId > 0 ? getExpectedFirmwareMcuForHardware(mcuTypeId) : null;
+    if (detectedExpected) {
+      setTargetMcu(detectedExpected);
+    } else if (meta.mcu !== 'Unknown') {
       setTargetMcu(meta.mcu);
     }
     setStage('idle');
@@ -138,18 +236,75 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
     onNotice(`Loaded encrypted firmware image: ${file.name} (${decoded.frames.length} frames)`);
   };
 
-  const handleStartFlash = async (dryRunOnly: boolean) => {
+  const runPostUpgradeVerify = async (
+    previousVersion: string | null,
+    initialWaitMs: number
+  ) => {
+    abortRef.current = false;
+    setStage('reconnecting');
+    const verifyRes = await onPostUpgradeReconnectAndVerify({
+      shouldAbort: () => abortRef.current,
+      onStatus: (msg) => setStatusMessage(msg),
+      initialWaitMs,
+    });
+
+    if (verifyRes.aborted) {
+      setStage('completed');
+      const msg =
+        'Firmware upgrade complete — reconnect cancelled. Click Reconnect & Verify Version when ready.';
+      setPostVerifyInfo({
+        verified: false,
+        previousVersion,
+        message: msg,
+      });
+      setStatusMessage(msg);
+      onNotice(msg);
+      return;
+    }
+
+    setStage('completed');
+    if (verifyRes.ok) {
+      const prevSuffix =
+        previousVersion && previousVersion !== 'Unknown' && previousVersion !== verifyRes.version
+          ? ` (was ${previousVersion})`
+          : '';
+      const msg = `Upgrade complete & verified — FW ${verifyRes.version}${prevSuffix} · ${verifyRes.mcuName}`;
+      setPostVerifyInfo({
+        verified: true,
+        previousVersion,
+        newVersion: verifyRes.version,
+        mcuName: verifyRes.mcuName,
+        message: msg,
+      });
+      setStatusMessage(msg);
+      onNotice(msg);
+    } else {
+      setPostVerifyInfo({
+        verified: false,
+        previousVersion,
+        message: verifyRes.message,
+      });
+      setStatusMessage(verifyRes.message);
+      onNotice(verifyRes.message);
+    }
+  };
+
+  const executeFlash = async (dryRunOnly: boolean) => {
     if (!firmwareBytes || !metadata || frames.length === 0) return;
 
     abortRef.current = false;
+    setPostVerifyInfo(null);
     setTotalBlocks(frames.length);
     setProgressIdx(0);
 
     const wasConnected = midiConnected;
+    const previousVersion =
+      wasConnected && currentVersion && currentVersion !== 'Unknown' ? currentVersion : null;
     // Match MDMFX: only send 0x0B bootloader reboot SysEx when already connected to an ARM MegaDrum.
     // When NOT connected (unconnected upgrade / recovery mode) or on ATmega, skip bootloader reboot SysEx.
     const shouldSendBootloaderReboot = wasConnected && !isAvr;
     let openedTemporarily = false;
+    let transferSucceeded = false;
 
     if (!dryRunOnly && !wasConnected) {
       setStage('opening_midi');
@@ -274,25 +429,48 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
         setProgressIdx(i + 1);
       }
 
-      setStage('completed');
-      const doneMsg = dryRunOnly
-        ? `Offline dry-run complete (${frames.length} SysEx frames verified, 0 sent to hardware).`
-        : openedTemporarily
-        ? `Firmware upgrade complete (${frames.length} SysEx frames acknowledged). MegaDrum will reboot — click Connect MIDI once ready.`
-        : `Firmware upgrade complete (${frames.length} SysEx frames acknowledged). MegaDrum will reboot.`;
-      setStatusMessage(doneMsg);
-      onNotice(doneMsg);
+      transferSucceeded = true;
     } finally {
       if (openedTemporarily) {
         onCloseTemporaryMidiPorts();
       }
     }
+
+    if (!transferSucceeded) return;
+
+    if (dryRunOnly) {
+      setStage('completed');
+      const doneMsg = `Offline dry-run complete (${frames.length} SysEx frames verified, 0 sent to hardware).`;
+      setStatusMessage(doneMsg);
+      onNotice(doneMsg);
+      return;
+    }
+
+    if (autoReconnectAfterFlash) {
+      await runPostUpgradeVerify(previousVersion, 3000);
+    } else {
+      setStage('completed');
+      const doneMsg = `Firmware upgrade complete (${frames.length} SysEx frames acknowledged). Once MegaDrum reboots, click Reconnect & Verify Version.`;
+      setPostVerifyInfo({
+        verified: false,
+        previousVersion,
+        message: doneMsg,
+      });
+      setStatusMessage(doneMsg);
+      onNotice(doneMsg);
+    }
   };
 
-  const mcuMismatch =
-    metadata && metadata.mcu !== 'Unknown' && metadata.mcu !== targetMcu;
-  const inputsMismatch =
-    metadata && metadata.inputs !== null && metadata.inputs !== configuredInputs;
+  const handleRequestFlash = (dryRunOnly: boolean) => {
+    if (!firmwareBytes || !metadata || frames.length === 0) return;
+    if (!dryRunOnly && compatibility.issues.length > 0) {
+      setCriticalOverrideChecked(false);
+      setCompatConfirmOpen(true);
+      return;
+    }
+    void executeFlash(dryRunOnly);
+  };
+
   const pct = totalBlocks > 0 ? Math.round((progressIdx / totalBlocks) * 100) : 0;
 
   const portsSummary =
@@ -426,7 +604,7 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
               <li className="flex gap-2">
                 <span className="font-mono text-slate-500 dark:text-slate-400 w-4 shrink-0">9.</span>
                 <span>
-                  Once MegaDrum reboots with the new firmware, click <strong className="font-semibold text-slate-900 dark:text-white">Connect MIDI</strong> to resume normal editing.
+                  Once MegaDrum reboots, MegaDrum Studio can automatically reconnect and verify the new firmware version (or click <strong className="font-semibold text-slate-900 dark:text-white">Reconnect &amp; Verify Version</strong>).
                 </span>
               </li>
             </ol>
@@ -448,7 +626,7 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
               <li className="flex gap-2">
                 <span className="font-mono text-slate-500 dark:text-slate-400 w-4 shrink-0">2.</span>
                 <span>
-                  Select the matching encrypted MegaDrum firmware file (<span className="font-mono">*.bin</span>).
+                  Select the matching encrypted MegaDrum firmware file (<span className="font-mono">*.bin</span>) and confirm MCU compatibility.
                 </span>
               </li>
               <li className="flex gap-2">
@@ -459,7 +637,7 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
               </li>
               <li className="flex gap-2">
                 <span className="font-mono text-slate-500 dark:text-slate-400 w-4 shrink-0">4.</span>
-                <span>Wait for the upgrade to finish without disconnecting USB or power.</span>
+                <span>Wait for the upgrade and automatic post-reboot version verification to finish without disconnecting USB or power.</span>
               </li>
               <li className="flex gap-2">
                 <span className="font-mono text-slate-500 dark:text-slate-400 w-4 shrink-0">5.</span>
@@ -543,7 +721,10 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
                 </button>
               )}
             </div>
-            <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 truncate" title={portsSummary}>
+            <div
+              className="font-mono text-[11px] text-slate-700 dark:text-slate-300 truncate"
+              title={portsSummary}
+            >
               {portsSummary}
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -573,7 +754,7 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 if (file) {
-                  handleLoadFirmware(file);
+                  void handleLoadFirmware(file);
                   e.target.value = '';
                 }
               }}
@@ -616,7 +797,7 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
                   </div>
                 </div>
                 <div className="p-2.5 rounded bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Detected MCU</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Image MCU</div>
                   <div className="font-mono font-medium text-slate-900 dark:text-white mt-0.5">
                     {metadata.mcu} {metadata.inputs ? `· ${metadata.inputs}ch` : ''}
                   </div>
@@ -649,17 +830,45 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
                 </div>
               </div>
 
-              {(mcuMismatch || inputsMismatch) && (
-                <div className="flex items-start gap-2 p-2.5 rounded bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              {/* MCU / Firmware Compatibility Status */}
+              {compatibility.isVerifiedCompatible && compatibility.issues.length === 0 ? (
+                <div className="flex items-start gap-2 p-2.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+                  <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
-                    {mcuMismatch &&
-                      `Image MCU (${metadata.mcu}) differs from selected target (${targetMcu}). `}
-                    {inputsMismatch &&
-                      `Image input count (${metadata.inputs}) differs from current Global Max Inputs (${configuredInputs}).`}
+                    Verified compatible with connected{' '}
+                    <strong className="font-semibold">{compatibility.detectedMcuName}</strong> (
+                    <span className="font-mono">{compatibility.expectedHardwareMcu}</span>).
                   </span>
                 </div>
-              )}
+              ) : compatibility.issues.length > 0 ? (
+                <div
+                  className={`p-3 rounded border text-xs space-y-2 ${
+                    compatibility.hasCritical
+                      ? 'bg-red-500/10 border-red-500/40 text-red-700 dark:text-red-300'
+                      : 'bg-amber-500/10 border-amber-500/35 text-amber-800 dark:text-amber-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    {compatibility.hasCritical ? (
+                      <ShieldAlert className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>
+                      {compatibility.hasCritical
+                        ? 'MCU / Firmware Compatibility Error'
+                        : 'Firmware Compatibility Notice'}
+                    </span>
+                  </div>
+                  <ul className="space-y-1.5 pl-5 list-disc">
+                    {compatibility.issues.map((issue) => (
+                      <li key={issue.code} className="leading-snug">
+                        <strong className="font-semibold">{issue.title}:</strong> {issue.detail}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
             </div>
           )}
         </section>
@@ -689,6 +898,20 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
           </div>
         </div>
 
+        {/* Post-Upgrade Reconnect Option */}
+        <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            disabled={isRunning}
+            checked={autoReconnectAfterFlash}
+            onChange={(e) => setAutoReconnectAfterFlash(e.target.checked)}
+            className="rounded border-slate-300 dark:border-slate-600 text-blue-600 disabled:opacity-50"
+          />
+          <span>
+            Automatically reconnect MIDI and query new firmware version after upgrade completes
+          </span>
+        </label>
+
         {/* Progress Bar */}
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300 gap-4">
@@ -698,6 +921,8 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
                   ? 'text-red-600 dark:text-red-400 font-semibold'
                   : stage === 'completed'
                   ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                  : stage === 'reconnecting'
+                  ? 'text-blue-600 dark:text-blue-400 font-medium'
                   : ''
               }
             >
@@ -723,12 +948,51 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
           </div>
         </div>
 
+        {/* Post-Upgrade Verification Result Banner */}
+        {postVerifyInfo && stage === 'completed' && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 p-3 rounded border text-xs ${
+              postVerifyInfo.verified
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {postVerifyInfo.verified ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
+              <span className="font-medium">{postVerifyInfo.message}</span>
+            </div>
+            {!postVerifyInfo.verified && (
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() =>
+                  void runPostUpgradeVerify(postVerifyInfo.previousVersion, 0)
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border border-amber-600/40 bg-white dark:bg-[#141923] text-amber-800 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-amber-950/40 whitespace-nowrap"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Reconnect &amp; Verify Version
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            {stage === 'completed' && (
+            {stage === 'completed' && !postVerifyInfo && (
               <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 Upgrade complete
+              </span>
+            )}
+            {stage === 'reconnecting' && (
+              <span className="inline-flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                Reconnecting &amp; verifying firmware version...
               </span>
             )}
           </div>
@@ -738,7 +1002,7 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
               <button
                 type="button"
                 disabled={!firmwareBytes || isRunning}
-                onClick={() => handleStartFlash(true)}
+                onClick={() => handleRequestFlash(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#171D29] text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
               >
                 <Play className="w-3 h-3" />
@@ -761,8 +1025,12 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
             <button
               type="button"
               disabled={!firmwareBytes || isRunning}
-              onClick={() => handleStartFlash(false)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+              onClick={() => handleRequestFlash(false)}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded text-white disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap ${
+                compatibility.hasCritical
+                  ? 'bg-red-600 hover:bg-red-700'
+                  : 'bg-blue-600 hover:bg-blue-700'
+              }`}
             >
               <Play className="w-3.5 h-3.5 fill-current" />
               Start
@@ -770,6 +1038,144 @@ export const FirmwareUpgradePanel: React.FC<FirmwareUpgradePanelProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Pre-Flash Compatibility Warning / Confirmation Modal */}
+      {compatConfirmOpen && metadata && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[1px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="fw-compat-modal-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setCompatConfirmOpen(false);
+              setCriticalOverrideChecked(false);
+            }
+          }}
+        >
+          <div className="w-full max-w-lg rounded-xl border border-[var(--md-border-strong)] bg-[var(--md-panel)] shadow-2xl overflow-hidden">
+            <div
+              className={`px-5 py-3.5 border-b flex items-center justify-between gap-3 ${
+                compatibility.hasCritical
+                  ? 'border-red-500/30 bg-red-500/10'
+                  : 'border-amber-500/30 bg-amber-500/10'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {compatibility.hasCritical ? (
+                  <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                )}
+                <h3
+                  id="fw-compat-modal-title"
+                  className="text-sm font-display font-semibold text-slate-900 dark:text-white truncate"
+                >
+                  {compatibility.hasCritical
+                    ? 'MCU Compatibility Mismatch Warning'
+                    : 'Confirm Firmware Compatibility Warnings'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCompatConfirmOpen(false);
+                  setCriticalOverrideChecked(false);
+                }}
+                aria-label="Close compatibility warning"
+                className="p-1 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs text-slate-700 dark:text-slate-300">
+              <div className="grid grid-cols-2 gap-2.5 p-2.5 rounded bg-[var(--md-inset)] border border-[var(--md-border)] font-mono text-[11px]">
+                <div>
+                  <div className="text-slate-500 dark:text-slate-400 font-sans">
+                    Connected Hardware
+                  </div>
+                  <div className="text-slate-900 dark:text-white font-semibold mt-0.5 truncate">
+                    {compatibility.detectedMcuName}
+                    {compatibility.expectedHardwareMcu
+                      ? ` (${compatibility.expectedHardwareMcu})`
+                      : ''}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500 dark:text-slate-400 font-sans">
+                    Selected .bin Image
+                  </div>
+                  <div className="text-slate-900 dark:text-white font-semibold mt-0.5 truncate">
+                    {metadata.mcu}
+                    {metadata.buildDate ? ` · ${metadata.buildDate}` : ''}
+                  </div>
+                </div>
+              </div>
+
+              <ul className="space-y-2">
+                {compatibility.issues.map((issue) => (
+                  <li
+                    key={issue.code}
+                    className={`p-2.5 rounded border leading-relaxed ${
+                      issue.severity === 'critical'
+                        ? 'bg-red-500/10 border-red-500/35 text-red-700 dark:text-red-300'
+                        : 'bg-amber-500/10 border-amber-500/35 text-amber-800 dark:text-amber-300'
+                    }`}
+                  >
+                    <div className="font-semibold">{issue.title}</div>
+                    <div className="mt-0.5">{issue.detail}</div>
+                  </li>
+                ))}
+              </ul>
+
+              {compatibility.hasCritical && (
+                <label className="flex items-start gap-2 pt-1 cursor-pointer select-none text-slate-800 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={criticalOverrideChecked}
+                    onChange={(e) => setCriticalOverrideChecked(e.target.checked)}
+                    className="mt-0.5 rounded border-red-400 text-red-600"
+                  />
+                  <span>
+                    I have verified this firmware file and understand that flashing an incompatible
+                    MCU image can fail or require bootloader recovery.
+                  </span>
+                </label>
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-[var(--md-border)] bg-[var(--md-inset)] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCompatConfirmOpen(false);
+                  setCriticalOverrideChecked(false);
+                }}
+                className="px-3.5 py-1.5 text-xs font-medium rounded border border-[var(--md-border-strong)] bg-[var(--md-control)] text-slate-700 dark:text-slate-200 hover:bg-[var(--md-hover)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={compatibility.hasCritical && !criticalOverrideChecked}
+                onClick={() => {
+                  setCompatConfirmOpen(false);
+                  setCriticalOverrideChecked(false);
+                  void executeFlash(false);
+                }}
+                className={`px-3.5 py-1.5 text-xs font-semibold rounded text-white disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
+                  compatibility.hasCritical
+                    ? 'bg-red-600 hover:bg-red-700'
+                    : 'bg-amber-600 hover:bg-amber-700'
+                }`}
+              >
+                {compatibility.hasCritical ? 'Flash Anyway' : 'Continue Flashing'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -54,6 +54,18 @@ interface SysexMonitorViewProps {
     label: string,
     timeoutMs?: number
   ) => Promise<'ok' | 'crc' | 'read' | 'timeout' | 'midi_not_open'>;
+  onPostUpgradeReconnectAndVerify: (options: {
+    shouldAbort: () => boolean;
+    onStatus: (msg: string) => void;
+    initialWaitMs?: number;
+  }) => Promise<{
+    ok: boolean;
+    aborted?: boolean;
+    version?: string;
+    mcuTypeId?: number;
+    mcuName?: string;
+    message: string;
+  }>;
   onNotice: (msg: string) => void;
   onOpenMidiLog?: () => void;
 }
@@ -86,6 +98,7 @@ export const SysexMonitorView: React.FC<SysexMonitorViewProps> = ({
   onCloseTemporaryMidiPorts,
   onSendBootloaderEnter,
   onSendFirmwareFrameWithAck,
+  onPostUpgradeReconnectAndVerify,
   onNotice,
   onOpenMidiLog,
 }) => {
@@ -286,6 +299,7 @@ export const SysexMonitorView: React.FC<SysexMonitorViewProps> = ({
             onCloseTemporaryMidiPorts={onCloseTemporaryMidiPorts}
             onSendBootloaderEnter={onSendBootloaderEnter}
             onSendFirmwareFrameWithAck={onSendFirmwareFrameWithAck}
+            onPostUpgradeReconnectAndVerify={onPostUpgradeReconnectAndVerify}
             onBackupMds={onExportMds}
             onNotice={onNotice}
           />
