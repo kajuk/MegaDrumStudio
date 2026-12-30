@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Check, Cpu, Monitor, Moon, ShieldAlert, Sun } from 'lucide-react';
 import {
   getMcuCompatibilityInfo,
+  getMiscFlagBit0Info,
   GlobalConfig,
   MD_MCU_TYPES,
   MiscConfig,
@@ -112,10 +113,15 @@ export const GlobalMiscView: React.FC<GlobalMiscViewProps> = ({
   const mcuName = MD_MCU_TYPES[mcuTypeId] || `Unknown (${mcuTypeId})`;
   const effectiveMcuId = detectedMcuTypeId !== null ? detectedMcuTypeId : configMcuTypeId;
   const mcuInfo = getMcuCompatibilityInfo(effectiveMcuId);
+  const miscBit0Info = getMiscFlagBit0Info(midiConnected, detectedMcuTypeId);
   const snapGlobal = syncSnapshot.global;
   const snapMisc = syncSnapshot.misc;
   const globalSummary = getGlobalSyncSummary(globalConfig, snapGlobal);
-  const miscSummary = getMiscSyncSummary(miscConfig, snapMisc);
+  const miscSummary = getMiscSyncSummary(
+    miscConfig,
+    snapMisc,
+    midiConnected ? detectedMcuTypeId : null
+  );
 
   const fMaxInputs = getFieldSync(globalConfig, snapGlobal, 'maxInputs');
   const fLcdContrast = getFieldSync(globalConfig, snapGlobal, 'lcdContrast');
@@ -478,7 +484,13 @@ export const GlobalMiscView: React.FC<GlobalMiscViewProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
                 {[
-                  { key: 'allGainsLow', label: 'All Gains Low' },
+                  {
+                    key: 'allGainsLow',
+                    label: miscBit0Info.label,
+                    title: miscBit0Info.description,
+                    disabled: miscBit0Info.disabled,
+                    isUnusedBit0: miscBit0Info.mode === 'unused',
+                  },
                   { key: 'altFalseTrSupp', label: 'Alt False Trigger Supp' },
                   { key: 'inputsPriority', label: 'Inputs Priority' },
                   { key: 'altNoteChoking', label: 'Alt Note Choking' },
@@ -488,28 +500,47 @@ export const GlobalMiscView: React.FC<GlobalMiscViewProps> = ({
                   { key: 'bigVuSplit', label: 'Split Big VU Meter' },
                   { key: 'quickAccess', label: 'Quick Access Navigation' },
                 ].map((item) => {
-                  const fSync = getFieldSync(miscConfig, snapMisc, item.key as keyof MiscConfig);
+                  const fSync = item.isUnusedBit0
+                    ? { state: 'in_sync' as const }
+                    : getFieldSync(miscConfig, snapMisc, item.key as keyof MiscConfig);
                   return (
                     <label
                       key={item.key}
-                      className="flex items-center justify-between text-xs cursor-pointer gap-2"
+                      title={item.title}
+                      className={`flex items-center justify-between text-xs gap-2 ${
+                        item.disabled ? 'cursor-not-allowed opacity-55' : 'cursor-pointer'
+                      }`}
                     >
-                      <span className={syncLabelClass(fSync.state)}>{item.label}</span>
+                      <span
+                        className={
+                          item.disabled
+                            ? 'text-slate-400 dark:text-slate-500'
+                            : syncLabelClass(fSync.state)
+                        }
+                      >
+                        {item.label}
+                      </span>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {fSync.state === 'modified' && (
+                        {!item.disabled && fSync.state === 'modified' && (
                           <span className="text-[11px] font-mono text-amber-700 dark:text-amber-400">
                             MD:{fSync.moduleValue ? 'On' : 'Off'}
                           </span>
                         )}
                         <input
                           type="checkbox"
-                          checked={Boolean(miscConfig[item.key as keyof MiscConfig])}
-                          onChange={(e) =>
+                          disabled={item.disabled}
+                          checked={
+                            item.isUnusedBit0
+                              ? false
+                              : Boolean(miscConfig[item.key as keyof MiscConfig])
+                          }
+                          onChange={(e) => {
+                            if (item.disabled) return;
                             onUpdateMisc({
                               [item.key]: e.target.checked,
-                            } as Partial<MiscConfig>)
-                          }
-                          className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
+                            } as Partial<MiscConfig>);
+                          }}
+                          className="rounded border-slate-300 dark:border-slate-600 text-blue-600 disabled:cursor-not-allowed"
                         />
                       </div>
                     </label>

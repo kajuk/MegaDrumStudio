@@ -25,6 +25,7 @@ interface ConfigDiffModalProps {
   config: MegaDrumConfig;
   syncSnapshot: ModuleSyncSnapshot;
   midiConnected: boolean;
+  detectedMcuTypeId: number | null;
   onDismiss: () => void;
   onApplyConfigChange: (nextConfig: MegaDrumConfig, liveBlocks: string[], summary: string) => void;
   onSendModifiedBlocks: (liveBlocks: string[]) => void;
@@ -38,6 +39,7 @@ export const ConfigDiffModal: React.FC<ConfigDiffModalProps> = ({
   config,
   syncSnapshot,
   midiConnected,
+  detectedMcuTypeId,
   onDismiss,
   onApplyConfigChange,
   onSendModifiedBlocks,
@@ -61,8 +63,14 @@ export const ConfigDiffModal: React.FC<ConfigDiffModalProps> = ({
   );
 
   const moduleGroups = useMemo(
-    () => buildConfigDiffAgainstSnapshot(config, syncSnapshot),
-    [config, syncSnapshot]
+    () =>
+      buildConfigDiffAgainstSnapshot(
+        config,
+        syncSnapshot,
+        midiConnected,
+        detectedMcuTypeId
+      ),
+    [config, syncSnapshot, midiConnected, detectedMcuTypeId]
   );
 
   const activeBaselineConfig = useMemo(() => {
@@ -75,8 +83,14 @@ export const ConfigDiffModal: React.FC<ConfigDiffModalProps> = ({
     : FACTORY_PRESETS.find((p) => p.id === presetId)?.name || 'Factory Preset';
 
   const baselineGroups = useMemo(
-    () => buildConfigDiffAgainstConfig(config, activeBaselineConfig),
-    [config, activeBaselineConfig]
+    () =>
+      buildConfigDiffAgainstConfig(
+        config,
+        activeBaselineConfig,
+        midiConnected,
+        detectedMcuTypeId
+      ),
+    [config, activeBaselineConfig, midiConnected, detectedMcuTypeId]
   );
 
   const activeGroups = tab === 'module' ? moduleGroups : baselineGroups;

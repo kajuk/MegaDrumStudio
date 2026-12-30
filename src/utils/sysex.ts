@@ -1,6 +1,7 @@
 import {
   getMaxCustomPadNames,
   isLegacyPedalFormat,
+  isStm32F1xxMcu,
   MD_MCU_TYPES,
   MegaDrumConfig,
   PadConfig,
@@ -296,6 +297,14 @@ export function buildBootloaderEnterPacket(chainId = 0): Uint8Array {
 // Config Encoders (exact Config*.getSysexFromConfig implementations)
 // =========================================================================
 
+/* GLOBAL_MISC (0x09) bitfield_config positions:
+ * 0: GL_BF_AUTO_LOAD_CONFIG (internal to MegaDrum, ignored on SysEx receive)
+ * 1: GL_BF_CUSTOM_NAMES_EN
+ * 2: GL_BF_CONFIG_NAMES_EN
+ * 3: GL_BF_ENCODERS_ALT     (internal to MegaDrum, ignored on SysEx receive)
+ * 4: GL_BF_ONE_ENCODER      (internal to MegaDrum, ignored on SysEx receive)
+ * 5: GL_BF_MIDI2_SYSEX_ONLY
+ */
 export function encodeGlobalMiscSysex(config: MegaDrumConfig): Uint8Array {
   const g = config.global;
   const flags =
@@ -315,10 +324,23 @@ export function encodeGlobalMiscSysex(config: MegaDrumConfig): Uint8Array {
   ]);
 }
 
-export function encodeMiscSysex(config: MegaDrumConfig): Uint8Array {
+/* MISC (0x01) pConfig.misc.flags bit 0:
+ * Atmega (BF1_ADC_VREF): 0 = external vref, 1 = avcc vref ("All Gains Low")
+ * STM32F1xx: unused (always encoded as 0)
+ * Other STM32s (BF1_ADC_ALT_ALG): 0 = standard, 1 = alternative ("Alt Sampling Alg")
+ */
+export function encodeMiscSysex(
+  config: MegaDrumConfig,
+  overrideMcuTypeId?: number | null
+): Uint8Array {
   const m = config.misc;
+  const effectiveMcu =
+    overrideMcuTypeId !== undefined && overrideMcuTypeId !== null
+      ? overrideMcuTypeId
+      : config.mcuTypeId;
+  const bit0 = isStm32F1xxMcu(effectiveMcu) ? 0 : m.allGainsLow ? 1 : 0;
   const flags =
-    (m.allGainsLow ? 1 : 0) |
+    bit0 |
     ((m.altNoteChoking ? 1 : 0) << 1) |
     ((m.bigVuMeter ? 1 : 0) << 2) |
     ((m.quickAccess ? 1 : 0) << 3) |
@@ -659,7 +681,7 @@ export function applyIncomingSysexPacket(
     if (i + 1 < endIdx) {
       next.misc.noiseFilter = sysex2byte(packet[i++], packet[i++]) & 0x0f;
     }
-    next.misc.allGainsLow = (flags & 1) !== 0;
+    next.misc.allGainsLow = isStm32F1xxMcu(next.mcuTypeId) ? false : (flags & 1) !== 0;
     next.misc.altNoteChoking = (flags & (1 << 1)) !== 0;
     next.misc.bigVuMeter = (flags & (1 << 2)) !== 0;
     next.misc.quickAccess = (flags & (1 << 3)) !== 0;
@@ -1186,7 +1208,7 @@ export function parseMds(text: string, fallback: MegaDrumConfig): MegaDrumConfig
       if (sub === 'pressroll' && !Number.isNaN(asNum)) next.misc.pressroll = asNum;
       if (sub === 'octave_shift' && !Number.isNaN(asNum)) next.misc.octaveShift = asNum;
       if (sub === 'noise_filter' && !Number.isNaN(asNum)) next.misc.noiseFilter = asNum;
-      if (sub === 'all_gains_low') next.misc.allGainsLow = asBool;
+      if (sub === 'all_gains_low' || sub === 'alt_sampling_alg') next.misc.allGainsLow = asBool;
       if (sub === 'big_vu_meter') next.misc.bigVuMeter = asBool;
       if (sub === 'big_vu_split') next.misc.bigVuSplit = asBool;
       if (sub === 'quick_access') next.misc.quickAccess = asBool;

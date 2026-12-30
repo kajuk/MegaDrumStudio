@@ -493,3 +493,63 @@ export function isLegacyPedalFormat(
   }
   return false;
 }
+
+export type MiscFlagBit0Mode = 'unknown' | 'all_gains_low' | 'unused' | 'alt_sampling_alg';
+
+export interface MiscFlagBit0Info {
+  mode: MiscFlagBit0Mode;
+  label: string;
+  description: string;
+  disabled: boolean;
+}
+
+export function isStm32F1xxMcu(mcuTypeId: number | null | undefined): boolean {
+  return mcuTypeId !== null && mcuTypeId !== undefined && mcuTypeId >= 3 && mcuTypeId <= 5;
+}
+
+/**
+ * Resolves the hardware meaning of MISC (0x01) flags bit 0:
+ * - Not connected / MCU unknown: meaning is unknown
+ * - Atmega (644 / 1284): BF1_ADC_VREF -> "All Gains Low"
+ * - STM32F1xx (F103*): unused
+ * - All other STM32s (F205 / F446 / F405 / GD32F405 / etc.): BF1_ADC_ALT_ALG -> "Alt Sampling Alg"
+ */
+export function getMiscFlagBit0Info(
+  connected: boolean,
+  detectedMcuTypeId: number | null | undefined
+): MiscFlagBit0Info {
+  if (!connected || detectedMcuTypeId === null || detectedMcuTypeId === undefined || detectedMcuTypeId === 0) {
+    return {
+      mode: 'unknown',
+      label: 'Misc Flag Bit 0 (Unknown)',
+      description:
+        'Meaning of MISC flags bit 0 is unknown until connected to MegaDrum (Atmega: All Gains Low · STM32F1xx: Unused · Other STM32s: Alt Sampling Alg).',
+      disabled: false,
+    };
+  }
+  if (detectedMcuTypeId === 1 || detectedMcuTypeId === 2) {
+    return {
+      mode: 'all_gains_low',
+      label: 'All Gains Low',
+      description:
+        'Atmega (BF1_ADC_VREF): 0 = external Vref, 1 = AVcc Vref (lowers gain across all inputs).',
+      disabled: false,
+    };
+  }
+  if (isStm32F1xxMcu(detectedMcuTypeId)) {
+    return {
+      mode: 'unused',
+      label: 'Unused on STM32F1xx',
+      description: 'MISC flags bit 0 is unused on STM32F1xx MCUs.',
+      disabled: true,
+    };
+  }
+  return {
+    mode: 'alt_sampling_alg',
+    label: 'Alt Sampling Alg',
+    description:
+      'STM32 (BF1_ADC_ALT_ALG): sampling algorithm (0 = standard, 1 = alternative).',
+    disabled: false,
+  };
+}
+

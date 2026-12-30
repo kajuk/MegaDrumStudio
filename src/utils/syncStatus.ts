@@ -4,6 +4,7 @@ import {
   getMaxCustomPadNames,
   GlobalConfig,
   isLegacyPedalFormat,
+  isStm32F1xxMcu,
   MegaDrumConfig,
   MiscConfig,
   ModuleSyncSnapshot,
@@ -411,14 +412,19 @@ export function getGlobalSyncSummary(
 
 export function getMiscSyncSummary(
   miscCfg: MiscConfig,
-  snapMisc: MiscConfig | null | undefined
+  snapMisc: MiscConfig | null | undefined,
+  detectedMcuTypeId?: number | null
 ): SectionSyncSummary {
-  return countDiffs(miscCfg, snapMisc, MISC_WIRE_KEYS);
+  const keys = isStm32F1xxMcu(detectedMcuTypeId)
+    ? MISC_WIRE_KEYS.filter((k) => k !== 'allGainsLow')
+    : MISC_WIRE_KEYS;
+  return countDiffs(miscCfg, snapMisc, keys);
 }
 
 export function getTotalModifiedCount(
   config: MegaDrumConfig,
-  snapshot: ModuleSyncSnapshot
+  snapshot: ModuleSyncSnapshot,
+  detectedMcuTypeId?: number | null
 ): { modifiedFields: number; modifiedSections: number; anySynced: boolean } {
   let modifiedFields = 0;
   let modifiedSections = 0;
@@ -429,7 +435,7 @@ export function getTotalModifiedCount(
     modifiedFields += g.diffCount;
     modifiedSections++;
   }
-  const m = getMiscSyncSummary(config.misc, snapshot.misc);
+  const m = getMiscSyncSummary(config.misc, snapshot.misc, detectedMcuTypeId);
   if (m.diffCount > 0) {
     modifiedFields += m.diffCount;
     modifiedSections++;

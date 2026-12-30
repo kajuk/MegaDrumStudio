@@ -168,7 +168,7 @@ function buildTasksForLiveBlocks(
     } else if (key === 'misc') {
       tasks.push({
         kind: 'send',
-        packet: encodeMiscSysex(cfg),
+        packet: encodeMiscSysex(cfg, effectiveMcu),
         verifyRequest: buildRequestMiscSysex(ch),
         expectedCmd: MD_SYSEX_CMD.MISC,
         label: 'Misc',
@@ -1932,7 +1932,7 @@ export default function App() {
       },
       {
         kind: 'send',
-        packet: encodeMiscSysex(cfg),
+        packet: encodeMiscSysex(cfg, effectiveMcu),
         verifyRequest: buildRequestMiscSysex(ch),
         expectedCmd: MD_SYSEX_CMD.MISC,
         label: 'Misc',
@@ -2597,11 +2597,12 @@ export default function App() {
 
   const handleSendMisc = useCallback(async () => {
     const cfg = configRef.current;
+    const effectiveMcu = detectedHardware.mcuTypeId ?? cfg.mcuTypeId;
     await executeQueue(
       [
         {
           kind: 'send',
-          packet: encodeMiscSysex(cfg),
+          packet: encodeMiscSysex(cfg, effectiveMcu),
           verifyRequest: buildRequestMiscSysex(cfg.chainId),
           expectedCmd: MD_SYSEX_CMD.MISC,
           label: 'Send Misc',
@@ -2609,7 +2610,7 @@ export default function App() {
       ],
       () => 'Sent & verified Misc trigger settings on MegaDrum'
     );
-  }, [executeQueue]);
+  }, [detectedHardware.mcuTypeId, executeQueue]);
 
   const handleToggleAutoSelectOnHit = useCallback(() => {
     setAutoSelectOnHit((prev) => {
@@ -2633,11 +2634,12 @@ export default function App() {
     configRef.current = nextCfg;
 
     if (connectionPhaseRef.current === 'connected') {
+      const effectiveMcu = detectedHardware.mcuTypeId ?? nextCfg.mcuTypeId;
       await executeQueue(
         [
           {
             kind: 'send',
-            packet: encodeMiscSysex(nextCfg),
+            packet: encodeMiscSysex(nextCfg, effectiveMcu),
             verifyRequest: buildRequestMiscSysex(nextCfg.chainId),
             expectedCmd: MD_SYSEX_CMD.MISC,
             label: 'Enable Send TriggeredIn (0x01)',
@@ -2648,7 +2650,7 @@ export default function App() {
     } else {
       showNotice('Enabled Send TriggeredIn in Misc config — send Misc (0x01) once connected');
     }
-  }, [executeQueue, showNotice]);
+  }, [detectedHardware.mcuTypeId, executeQueue, showNotice]);
 
   const handleQueryHardware = useCallback(async () => {
     const ch = configRef.current.chainId;
@@ -2960,8 +2962,13 @@ export default function App() {
 
   const testHitPadId = selectedPairIndex === 0 ? 1 : selectedPairIndex * 2;
   const syncTotals = useMemo(
-    () => getTotalModifiedCount(config, moduleSnapshot),
-    [config, moduleSnapshot]
+    () =>
+      getTotalModifiedCount(
+        config,
+        moduleSnapshot,
+        midi.connected ? detectedHardware.mcuTypeId : null
+      ),
+    [config, moduleSnapshot, midi.connected, detectedHardware.mcuTypeId]
   );
 
   // Global keyboard shortcuts & editing ergonomics
@@ -3665,6 +3672,7 @@ export default function App() {
         config={config}
         syncSnapshot={moduleSnapshot}
         midiConnected={midi.connected}
+        detectedMcuTypeId={midi.connected ? detectedHardware.mcuTypeId : null}
         onDismiss={() => setDiffModalOpen(false)}
         onApplyConfigChange={handleApplyPartialImport}
         onSendModifiedBlocks={handleSendModifiedBlocks}

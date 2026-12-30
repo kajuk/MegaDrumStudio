@@ -1,9 +1,11 @@
 import {
   CurveConfig,
   getMaxCustomPadNames,
+  getMiscFlagBit0Info,
   getPadDisplayName,
   GlobalConfig,
   isLegacyPedalFormat,
+  isStm32F1xxMcu,
   MD_CURVES_LIST,
   MegaDrumConfig,
   MiscConfig,
@@ -181,6 +183,7 @@ function compareSectionObjects<T extends object>(
     targetKind: DiffFieldItem['targetKind'];
     liveBlock: string;
     labelPrefix?: string;
+    labelOverrides?: Record<string, string>;
     pairIndex?: number;
     padId?: number;
   }
@@ -191,9 +194,10 @@ function compareSectionObjects<T extends object>(
     const baseVal = baseline[key] as unknown as number | boolean | string;
     if (curVal !== baseVal) {
       const kStr = String(key);
+      const baseLabel = meta.labelOverrides?.[kStr] ?? formatFieldLabel(kStr);
       const label = meta.labelPrefix
-        ? `${meta.labelPrefix} · ${formatFieldLabel(kStr)}`
-        : formatFieldLabel(kStr);
+        ? `${meta.labelPrefix} · ${baseLabel}`
+        : baseLabel;
       items.push({
         id: `${meta.sectionId}:${meta.targetKind}:${meta.padId ?? ''}:${kStr}`,
         sectionId: meta.sectionId,
@@ -217,7 +221,9 @@ function compareSectionObjects<T extends object>(
 
 export function buildConfigDiffAgainstSnapshot(
   config: MegaDrumConfig,
-  snapshot: ModuleSyncSnapshot
+  snapshot: ModuleSyncSnapshot,
+  midiConnected = false,
+  detectedMcuTypeId: number | null = null
 ): DiffSectionGroup[] {
   const groups: DiffSectionGroup[] = [];
   const legacyPedal = isLegacyPedalFormat(config);
@@ -249,12 +255,20 @@ export function buildConfigDiffAgainstSnapshot(
 
   // 2. Misc
   if (snapshot.misc) {
-    const items = compareSectionObjects<MiscConfig>(config.misc, snapshot.misc, MISC_WIRE_KEYS, {
+    const miscBit0Info = getMiscFlagBit0Info(midiConnected, detectedMcuTypeId);
+    const miscKeys =
+      midiConnected && isStm32F1xxMcu(detectedMcuTypeId)
+        ? MISC_WIRE_KEYS.filter((k) => k !== 'allGainsLow')
+        : MISC_WIRE_KEYS;
+    const items = compareSectionObjects<MiscConfig>(config.misc, snapshot.misc, miscKeys, {
       sectionId: 'misc',
       sectionTitle: 'Trigger Engine & Misc',
       sectionKind: 'misc',
       targetKind: 'misc',
       liveBlock: 'misc',
+      labelOverrides: {
+        allGainsLow: miscBit0Info.label,
+      },
     });
     if (items.length > 0) {
       groups.push({
@@ -511,7 +525,9 @@ export function buildConfigDiffAgainstSnapshot(
 
 export function buildConfigDiffAgainstConfig(
   current: MegaDrumConfig,
-  baseline: MegaDrumConfig
+  baseline: MegaDrumConfig,
+  midiConnected = false,
+  detectedMcuTypeId: number | null = null
 ): DiffSectionGroup[] {
   const syntheticSnapshot: ModuleSyncSnapshot = {
     global: baseline.global,
@@ -523,7 +539,12 @@ export function buildConfigDiffAgainstConfig(
     curves: baseline.curves,
     customNames: baseline.customNames || [],
   };
-  return buildConfigDiffAgainstSnapshot(current, syntheticSnapshot);
+  return buildConfigDiffAgainstSnapshot(
+    current,
+    syntheticSnapshot,
+    midiConnected,
+    detectedMcuTypeId
+  );
 }
 
 export function applyRevertDiffItems(
